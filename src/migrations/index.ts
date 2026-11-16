@@ -15312,6 +15312,163 @@ ${marker}：大网红本人亲自上阵、加价卖货。币圈一批大佬反�
         );
       }
     }
+  },
+  {
+    id: '20261116_001_seed_dawawa_clot_gangshangkaihua',
+    name: 'Add 大娃 MEGA 400% CLOT 杠上开發 with official 1299 and Qiandao mapping',
+    run: async (db: any) => {
+      if (!(await migrationTableExists(db, 'categories'))) return;
+      if (!(await migrationTableExists(db, 'objects'))) return;
+      if (!(await migrationTableExists(db, 'variants'))) return;
+
+      const categoryName = '泡泡玛特';
+      const objectName = '大娃';
+      const variantName = 'mega400%CLOT杠上开發';
+      const spuId = '1061149482399307768';
+      const query = 'MEGA SPACE MOLLY 400% CLOT 杠上开發';
+      const externalName = 'MEGA SPACE MOLLY 400% CLOT 杠上开發';
+      const mappingNote = '千岛 MEGA SPACE MOLLY 400% CLOT 杠上开發。不要误接 1000%、搪胶挂件、骰子挂件、拼插公仔、麻将套装和周边。';
+
+      const category = await dbGet<{ id: number; name: string }>(
+        db,
+        'SELECT id, name FROM categories WHERE name = ?',
+        [categoryName]
+      );
+      if (!category) return;
+
+      await dbRun(
+        db,
+        'UPDATE categories SET is_archived = 0, archived_at = NULL, updated_at = CURRENT_TIMESTAMP WHERE id = ?',
+        [category.id]
+      );
+      await dbRun(
+        db,
+        'INSERT OR IGNORE INTO objects (category_id, name, created_at, updated_at) VALUES (?, ?, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)',
+        [category.id, objectName]
+      );
+      const object = await dbGet<{ id: number; name: string }>(
+        db,
+        'SELECT id, name FROM objects WHERE category_id = ? AND name = ?',
+        [category.id, objectName]
+      );
+      if (!object) throw new Error('Failed to ensure object 大娃');
+      await dbRun(
+        db,
+        'UPDATE objects SET is_archived = 0, archived_at = NULL, updated_at = CURRENT_TIMESTAMP WHERE id = ?',
+        [object.id]
+      );
+
+      await dbRun(
+        db,
+        'INSERT OR IGNORE INTO variants (object_id, name, created_at, updated_at) VALUES (?, ?, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)',
+        [object.id, variantName]
+      );
+      const variant = await dbGet<{ id: number; name: string }>(
+        db,
+        'SELECT id, name FROM variants WHERE object_id = ? AND name = ?',
+        [object.id, variantName]
+      );
+      if (!variant) throw new Error(`Failed to ensure variant ${variantName}`);
+      await dbRun(
+        db,
+        'UPDATE variants SET is_archived = 0, archived_at = NULL, updated_at = CURRENT_TIMESTAMP WHERE id = ?',
+        [variant.id]
+      );
+
+      if (await migrationTableExists(db, 'source_mappings')) {
+        const externalMeta = JSON.stringify({ query, spu_id: spuId });
+        await dbRun(
+          db,
+          `INSERT OR IGNORE INTO source_mappings
+             (source_key, source_name, external_key, external_name, external_meta_json,
+              category_id, object_id, variant_id, category_name, object_name, variant_name,
+              status, note)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          [
+            'qiandao_popmart',
+            '千岛泡泡玛特',
+            spuId,
+            externalName,
+            externalMeta,
+            category.id,
+            object.id,
+            variant.id,
+            category.name,
+            object.name,
+            variant.name,
+            'enabled',
+            mappingNote
+          ]
+        );
+        await dbRun(
+          db,
+          `UPDATE source_mappings
+           SET source_name = ?,
+               external_name = ?,
+               external_meta_json = ?,
+               category_id = ?,
+               object_id = ?,
+               variant_id = ?,
+               category_name = ?,
+               object_name = ?,
+               variant_name = ?,
+               status = CASE WHEN status = 'disabled' THEN status ELSE 'enabled' END,
+               note = CASE WHEN status = 'disabled' THEN note ELSE ? END,
+               updated_at = CURRENT_TIMESTAMP
+           WHERE source_key = ? AND external_key = ?`,
+          [
+            '千岛泡泡玛特',
+            externalName,
+            externalMeta,
+            category.id,
+            object.id,
+            variant.id,
+            category.name,
+            object.name,
+            variant.name,
+            mappingNote,
+            'qiandao_popmart',
+            spuId
+          ]
+        );
+      }
+
+      if (await migrationTableExists(db, 'original_price_records')) {
+        const existing = await dbGet<{ id: number }>(
+          db,
+          `SELECT id FROM original_price_records
+           WHERE category_id = ?
+             AND object_id = ?
+             AND COALESCE(variant_id, 0) = ?
+             AND original_price = ?
+             AND COALESCE(is_deleted, 0) = 0
+           LIMIT 1`,
+          [category.id, object.id, variant.id, 1299]
+        );
+        if (!existing) {
+          await dbRun(
+            db,
+            `INSERT INTO original_price_records
+              (category_id, category_name, object_id, object_name, variant_id, variant_name,
+               original_price, effective_date, source, reason, note, is_deleted, created_at, updated_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)`,
+            [
+              category.id,
+              categoryName,
+              object.id,
+              objectName,
+              variant.id,
+              variantName,
+              1299,
+              '2026-11-16',
+              '官方原价',
+              'MEGA SPACE MOLLY 400% CLOT 杠上开發官方原价',
+              '2026-11-16 用户确认官方原价 1299。千岛对照 MEGA SPACE MOLLY 400% CLOT 杠上开發，不把 1000%、挂件和周边写成这一条。'
+            ]
+          );
+        }
+      }
+    }
   }
 ];
 

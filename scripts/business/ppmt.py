@@ -206,6 +206,12 @@ SOURCE_TARGETS = [
         "spu_id": "890886808303317137",
     },
     {
+        "object": "大娃",
+        "variant": "mega400%CLOT杠上开發",
+        "query": "MEGA SPACE MOLLY 400% CLOT 杠上开發",
+        "spu_id": "1061149482399307768",
+    },
+    {
         "object": "手办",
         "variant": "复古可口可乐火箭摆件",
         "query": "MEGA SPACE MOLLY 复古可口可乐 火箭摆件",

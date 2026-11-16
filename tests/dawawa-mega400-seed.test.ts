@@ -43,7 +43,7 @@ test("seeds Pop Mart object 大娃 with two MEGA 400% variants and Qiandao scrap
     );
     assert.deepEqual(
       variants.map((row: { name: string }) => row.name),
-      ["mega400%梵高博物馆杏花", "mega400%漫漫花落-绒"]
+      ["mega400%CLOT杠上开發", "mega400%梵高博物馆杏花", "mega400%漫漫花落-绒"]
     );
 
     const almond = await db.get(
@@ -78,11 +78,26 @@ test("seeds Pop Mart object 大娃 with two MEGA 400% variants and Qiandao scrap
     );
     assert.equal(mega1000, undefined);
 
-    const inventedPrice = await db.get(
-      `SELECT id FROM original_price_records
+    const clot = await db.get(
+      `SELECT object_name, variant_name, external_key, external_name, status
+       FROM source_mappings
+       WHERE source_key = 'qiandao_popmart' AND variant_name = 'mega400%CLOT杠上开發'`
+    );
+    assert.ok(clot);
+    assert.equal(clot.object_name, "大娃");
+    assert.equal(clot.external_key, "1061149482399307768");
+    assert.equal(clot.external_name, "MEGA SPACE MOLLY 400% CLOT 杠上开發");
+    assert.equal(clot.status, "enabled");
+
+    const officialPrice = await db.get(
+      `SELECT variant_name, original_price, source
+       FROM original_price_records
        WHERE category_name = '泡泡玛特' AND object_name = '大娃' AND COALESCE(is_deleted, 0) = 0`
     );
-    assert.equal(inventedPrice, undefined);
+    assert.ok(officialPrice);
+    assert.equal(officialPrice.variant_name, "mega400%CLOT杠上开發");
+    assert.equal(officialPrice.original_price, 1299);
+    assert.equal(officialPrice.source, "官方原价");
 
     await db.run("DELETE FROM migrations WHERE id = ?", ["20261001_001_seed_dawawa_mega400_variants"]);
     await runMigrations(filename);
@@ -97,8 +112,8 @@ test("seeds Pop Mart object 大娃 with two MEGA 400% variants and Qiandao scrap
       [object.id]
     );
     assert.equal(Number(duplicateCheck.object_total), 1);
-    assert.equal(Number(duplicateCheck.variant_total), 2);
-    assert.equal(Number(duplicateCheck.mapping_total), 2);
+    assert.equal(Number(duplicateCheck.variant_total), 3);
+    assert.equal(Number(duplicateCheck.mapping_total), 3);
   } finally {
     await manager.close();
     await rm(directory, { recursive: true, force: true });
