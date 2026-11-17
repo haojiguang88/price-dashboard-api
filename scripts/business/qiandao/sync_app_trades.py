@@ -18,7 +18,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from qiandao.import_trading_history import import_rows, load_rows
+from qiandao.import_trading_history import backfill_price_records_from_trades, import_rows, load_rows
 from qiandao_book import extract_nuxt_payload, revive_nuxt
 
 ROOT = Path(__file__).resolve().parents[3]
@@ -40,7 +40,7 @@ def load_token(path):
     return "Bearer " + token
 
 
-def load_mappings(db_path):
+def load_mappings(db_path, spu_ids=None):
     conn = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)
     conn.row_factory = sqlite3.Row
     try:
@@ -54,7 +54,15 @@ def load_mappings(db_path):
         ).fetchall()
     finally:
         conn.close()
-    return [dict(row) for row in rows]
+    mappings = [dict(row) for row in rows]
+    wanted = {str(spu_id).strip() for spu_id in (spu_ids or []) if str(spu_id).strip()}
+    if not wanted:
+        return mappings
+    filtered = [row for row in mappings if str(row["external_key"]) in wanted]
+    missing = sorted(wanted - {str(row["external_key"]) for row in filtered})
+    if missing:
+        raise RuntimeError("没有启用的千岛映射：" + "、".join(missing))
+    return filtered
 
 
 def product_ids_for(spu_id):
@@ -153,7 +161,7 @@ def checkpoint(path, items, report):
 
 def collect(args):
     token = load_token(args.token_file)
-    mappings = load_mappings(args.db)
+    mappings = load_mappings(args.db, args.spu)
     known = load_known_keys(args.db) if args.until_known else set()
     items = []
     report = []
@@ -401,6 +409,7 @@ def main():
     parser.add_argument("--until-known", action="store_true")
     parser.add_argument("--extend", action="store_true")
     parser.add_argument("--target", type=int, default=700)
+    parser.add_argument("--spu", action="append", default=[], help="只回填这些 SPU，可重复传入")
     args = parser.parse_args()
     if args.extend:
         items, report = extend_history(args)
@@ -410,10 +419,25 @@ def main():
     Path(args.out).write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
     rows = load_rows(args.out)
     imported = import_rows(args.db, rows, args.dry_run)
+    price_targets = []
+    seen_targets = set()
+    for row in rows:
+        key = (row["category"], row["object_name"], row["variant"])
+        if key in seen_targets:
+            continue
+        seen_targets.add(key)
+        price_targets.append({
+            "category": row["category"],
+            "object_name": row["object_name"],
+            "variant": row["variant"],
+        })
+    price_backfill = backfill_price_records_from_trades(args.db, price_targets, args.dry_run)
     print(json.dumps({
         "mappings": len(report),
         "items": len(items),
         "imported": imported,
+        "price_days_inserted": price_backfill["inserted"],
+        "price_days_skipped": price_backfill["skipped"],
         "missing_product": sum(1 for item in report if item.get("error")),
         "truncated": sum(1 for item in report if item.get("truncated")),
         "dry_run": args.dry_run,

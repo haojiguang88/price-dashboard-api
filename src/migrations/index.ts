@@ -15469,6 +15469,301 @@ ${marker}：大网红本人亲自上阵、加价卖货。币圈一批大佬反�
         }
       }
     }
+  },
+  {
+    id: '20261117_001_seed_hirono_xiaoye_and_zsiga_life_show_mini',
+    name: 'Add 小野系列 7 SKUs and Zsiga 人生秀场 MINI可动人偶 5 SKUs with official prices and Qiandao mappings',
+    run: async (db: any) => {
+      if (!(await migrationTableExists(db, 'categories'))) return;
+      if (!(await migrationTableExists(db, 'objects'))) return;
+      if (!(await migrationTableExists(db, 'variants'))) return;
+
+      const categoryName = '泡泡玛特';
+      const zsigaMiniNote =
+        'Zsiga 人生秀场系列MINI可动人偶。不要误接冰箱贴、胸针、迷你包、斜挎包、Q香、整盒端盒和其他隐藏款。';
+      const items: Array<{
+        objectName: string;
+        variantName: string;
+        spuId: string;
+        query: string;
+        originalPrice: number;
+        mappingNote: string;
+        originalReason: string;
+        originalNote: string;
+      }> = [
+        {
+          objectName: '小野系列',
+          variantName: '人偶熊猫',
+          spuId: '783543127687332752',
+          query: '人偶熊猫',
+          originalPrice: 199,
+          mappingNote: '千岛 人偶熊猫，Hirono小野吊卡。不要误接 Molly 熊猫成都限定、萌粒熊猫人偶、咒术熊猫和诡乐园系列盲盒。',
+          originalReason: '人偶熊猫官方原价',
+          originalNote: '2026-11-17 用户确认官方原价 199。千岛对照 人偶熊猫，不把 Molly 熊猫、萌粒熊猫、咒术熊猫和诡乐园写成这一条。'
+        },
+        {
+          objectName: '小野系列',
+          variantName: '钢琴师',
+          spuId: '863768861537766040',
+          query: '小野钢琴师',
+          originalPrice: 299,
+          mappingNote: '千岛 钢琴师，Hirono小野吊卡。不要误接米卷夜曲钢琴师、海上钢琴师和服饰钢琴师。',
+          originalReason: '钢琴师官方原价',
+          originalNote: '2026-11-17 用户确认官方原价 299。千岛对照 小野钢琴师，不把米卷夜曲、海上钢琴师和服饰写成这一条。'
+        },
+        {
+          objectName: '小野系列',
+          variantName: 'Hirono×柯达联名吊卡',
+          spuId: '989934114268289128',
+          query: 'Hirono×柯达联名吊卡',
+          originalPrice: 199,
+          mappingNote: '千岛 Hirono×柯达联名吊卡，Hirono小野毛绒吊卡。不要误接 Hirono x Kodak咔哒 手办吊卡和 CHARMERA 周边。',
+          originalReason: 'Hirono×柯达联名吊卡官方原价',
+          originalNote: '2026-11-17 用户确认官方原价 199。千岛对照 Hirono×柯达联名吊卡毛绒，不把 Kodak咔哒 手办吊卡和 CHARMERA 写成这一条。'
+        },
+        {
+          objectName: '小野系列',
+          variantName: 'Hirono x Kodak咔哒',
+          spuId: '1057027099774186587',
+          query: 'Hirono x Kodak咔哒',
+          originalPrice: 199,
+          mappingNote: '千岛 Hirono x Kodak咔哒，Hirono小野手办吊卡。不要误接 Hirono×柯达联名吊卡毛绒、CHARMERA 周边和迪士尼咔哒。',
+          originalReason: 'Hirono x Kodak咔哒官方原价',
+          originalNote: '2026-11-17 用户确认官方原价 199。千岛对照 Hirono x Kodak咔哒 手办吊卡，不把柯达联名毛绒吊卡、CHARMERA 和迪士尼咔哒写成这一条。'
+        },
+        {
+          objectName: '小野系列',
+          variantName: '企鹅救生员',
+          spuId: '1032649333553497791',
+          query: '企鹅救生员',
+          originalPrice: 199,
+          mappingNote: '千岛 企鹅救生员，Hirono小野手办吊卡。不要误接 Peach Riot 救生员、APEACH 救生员和卡类救生员ver。',
+          originalReason: '企鹅救生员官方原价',
+          originalNote: '2026-11-17 用户确认官方原价 199。千岛对照 企鹅救生员，不把 Peach Riot、APEACH 和卡类救生员写成这一条。'
+        },
+        {
+          objectName: '小野系列',
+          variantName: '孙燕姿就在日落之后',
+          spuId: '920961614566421393',
+          query: '孙燕姿就在日落之后',
+          originalPrice: 299,
+          mappingNote: '千岛 孙燕姿就在日落之后，Hirono小野手办吊卡。不要误接孙燕姿坏天气大娃、演唱会门票和日落以后。',
+          originalReason: '孙燕姿就在日落之后官方原价',
+          originalNote: '2026-11-17 用户确认官方原价 299。千岛对照 孙燕姿就在日落之后，不把坏天气大娃、门票和日落以后写成这一条。'
+        },
+        {
+          objectName: '小野系列',
+          variantName: '暂泊',
+          spuId: '1054479787956939934',
+          query: '暂泊',
+          originalPrice: 199,
+          mappingNote: '千岛 暂泊，Hirono小野手办吊卡。不要误接暂泊-香囊挂件和暂泊-冰箱贴。',
+          originalReason: '暂泊官方原价',
+          originalNote: '2026-11-17 用户确认官方原价 199。千岛对照 暂泊手办吊卡，不把香囊挂件和冰箱贴写成这一条。'
+        },
+        {
+          objectName: 'Zsiga',
+          variantName: '放大的可爱',
+          spuId: '1046001743705439447',
+          query: '人生秀场系列MINI可动人偶 放大的可爱',
+          originalPrice: 89,
+          mappingNote: `千岛 放大的可爱，${zsigaMiniNote}`,
+          originalReason: '放大的可爱官方原价',
+          originalNote: '2026-11-17 用户确认官方原价 89。千岛对照 人生秀场系列MINI可动人偶 放大的可爱，不把冰箱贴、胸针、迷你包、斜挎包、Q香、整盒端盒和其他隐藏款写成这一条。'
+        },
+        {
+          objectName: 'Zsiga',
+          variantName: '忙碌的脑袋',
+          spuId: '1046001330314852854',
+          query: '人生秀场系列MINI可动人偶 忙碌的脑袋',
+          originalPrice: 89,
+          mappingNote: `千岛 忙碌的脑袋，${zsigaMiniNote}`,
+          originalReason: '忙碌的脑袋官方原价',
+          originalNote: '2026-11-17 用户确认官方原价 89。千岛对照 人生秀场系列MINI可动人偶 忙碌的脑袋，不把冰箱贴、胸针、迷你包、斜挎包、Q香、整盒端盒和其他隐藏款写成这一条。'
+        },
+        {
+          objectName: 'Zsiga',
+          variantName: '保留的期待',
+          spuId: '1046001347494727741',
+          query: '人生秀场系列MINI可动人偶 保留的期待',
+          originalPrice: 89,
+          mappingNote: `千岛 保留的期待，${zsigaMiniNote}`,
+          originalReason: '保留的期待官方原价',
+          originalNote: '2026-11-17 用户确认官方原价 89。千岛对照 人生秀场系列MINI可动人偶 保留的期待，不把冰箱贴、胸针、迷你包、斜挎包、Q香、整盒端盒和其他隐藏款写成这一条。'
+        },
+        {
+          objectName: 'Zsiga',
+          variantName: '雨后的天空',
+          spuId: '1046001755516567810',
+          query: '人生秀场系列MINI可动人偶 雨后的天空',
+          originalPrice: 89,
+          mappingNote: `千岛 雨后的天空，${zsigaMiniNote}`,
+          originalReason: '雨后的天空官方原价',
+          originalNote: '2026-11-17 用户确认官方原价 89。千岛对照 人生秀场系列MINI可动人偶 雨后的天空，不把冰箱贴、胸针、迷你包、斜挎包、Q香、整盒端盒和其他隐藏款写成这一条。'
+        },
+        {
+          objectName: 'Zsiga',
+          variantName: '很困的枕头',
+          spuId: '1046001339978507924',
+          query: '人生秀场系列MINI可动人偶 很困的枕头',
+          originalPrice: 89,
+          mappingNote: `千岛 很困的枕头，${zsigaMiniNote}`,
+          originalReason: '很困的枕头官方原价',
+          originalNote: '2026-11-17 用户确认官方原价 89。千岛对照 人生秀场系列MINI可动人偶 很困的枕头，不把冰箱贴、胸针、迷你包、斜挎包、Q香、整盒端盒和其他隐藏款写成这一条。'
+        }
+      ];
+
+      const category = await dbGet<{ id: number; name: string }>(
+        db,
+        'SELECT id, name FROM categories WHERE name = ?',
+        [categoryName]
+      );
+      if (!category) return;
+
+      await dbRun(
+        db,
+        'UPDATE categories SET is_archived = 0, archived_at = NULL, updated_at = CURRENT_TIMESTAMP WHERE id = ?',
+        [category.id]
+      );
+
+      const objectCache = new Map<string, { id: number; name: string }>();
+      const ensureObject = async (objectName: string) => {
+        const cached = objectCache.get(objectName);
+        if (cached) return cached;
+        await dbRun(
+          db,
+          'INSERT OR IGNORE INTO objects (category_id, name, created_at, updated_at) VALUES (?, ?, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)',
+          [category.id, objectName]
+        );
+        const object = await dbGet<{ id: number; name: string }>(
+          db,
+          'SELECT id, name FROM objects WHERE category_id = ? AND name = ?',
+          [category.id, objectName]
+        );
+        if (!object) throw new Error(`Failed to ensure object ${objectName}`);
+        await dbRun(
+          db,
+          'UPDATE objects SET is_archived = 0, archived_at = NULL, updated_at = CURRENT_TIMESTAMP WHERE id = ?',
+          [object.id]
+        );
+        objectCache.set(objectName, object);
+        return object;
+      };
+
+      for (const item of items) {
+        const object = await ensureObject(item.objectName);
+        await dbRun(
+          db,
+          'INSERT OR IGNORE INTO variants (object_id, name, created_at, updated_at) VALUES (?, ?, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)',
+          [object.id, item.variantName]
+        );
+        const variant = await dbGet<{ id: number; name: string }>(
+          db,
+          'SELECT id, name FROM variants WHERE object_id = ? AND name = ?',
+          [object.id, item.variantName]
+        );
+        if (!variant) throw new Error(`Failed to ensure variant ${item.objectName}/${item.variantName}`);
+        await dbRun(
+          db,
+          'UPDATE variants SET is_archived = 0, archived_at = NULL, updated_at = CURRENT_TIMESTAMP WHERE id = ?',
+          [variant.id]
+        );
+
+        if (await migrationTableExists(db, 'source_mappings')) {
+          const externalMeta = JSON.stringify({ query: item.query, spu_id: item.spuId });
+          await dbRun(
+            db,
+            `INSERT OR IGNORE INTO source_mappings
+               (source_key, source_name, external_key, external_name, external_meta_json,
+                category_id, object_id, variant_id, category_name, object_name, variant_name,
+                status, note)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+            [
+              'qiandao_popmart',
+              '千岛泡泡玛特',
+              item.spuId,
+              item.variantName,
+              externalMeta,
+              category.id,
+              object.id,
+              variant.id,
+              category.name,
+              object.name,
+              variant.name,
+              'enabled',
+              item.mappingNote
+            ]
+          );
+          await dbRun(
+            db,
+            `UPDATE source_mappings
+             SET source_name = ?,
+                 external_name = ?,
+                 external_meta_json = ?,
+                 category_id = ?,
+                 object_id = ?,
+                 variant_id = ?,
+                 category_name = ?,
+                 object_name = ?,
+                 variant_name = ?,
+                 status = CASE WHEN status = 'disabled' THEN status ELSE 'enabled' END,
+                 note = CASE WHEN status = 'disabled' THEN note ELSE ? END,
+                 updated_at = CURRENT_TIMESTAMP
+             WHERE source_key = ? AND external_key = ?`,
+            [
+              '千岛泡泡玛特',
+              item.variantName,
+              externalMeta,
+              category.id,
+              object.id,
+              variant.id,
+              category.name,
+              object.name,
+              variant.name,
+              item.mappingNote,
+              'qiandao_popmart',
+              item.spuId
+            ]
+          );
+        }
+
+        if (await migrationTableExists(db, 'original_price_records')) {
+          const existing = await dbGet<{ id: number }>(
+            db,
+            `SELECT id FROM original_price_records
+             WHERE category_id = ?
+               AND object_id = ?
+               AND COALESCE(variant_id, 0) = ?
+               AND original_price = ?
+               AND COALESCE(is_deleted, 0) = 0
+             LIMIT 1`,
+            [category.id, object.id, variant.id, item.originalPrice]
+          );
+          if (!existing) {
+            await dbRun(
+              db,
+              `INSERT INTO original_price_records
+                (category_id, category_name, object_id, object_name, variant_id, variant_name,
+                 original_price, effective_date, source, reason, note, is_deleted, created_at, updated_at)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)`,
+              [
+                category.id,
+                categoryName,
+                object.id,
+                object.name,
+                variant.id,
+                variant.name,
+                item.originalPrice,
+                '2026-11-17',
+                '官方原价',
+                item.originalReason,
+                item.originalNote
+              ]
+            );
+          }
+        }
+      }
+    }
   }
 ];
 

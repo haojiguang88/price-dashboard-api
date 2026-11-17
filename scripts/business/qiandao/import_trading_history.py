@@ -146,6 +146,109 @@ def import_rows(db_path, rows, dry_run):
     return len(rows)
 
 
+def backfill_price_records_from_trades(db_path, targets, dry_run=False):
+    """Fill missing daily price_records with the last trade of that day.
+
+    Qiandao has no public daily chart. The workbench 价格走势 reads price_records,
+    so this reconstructs a close series from market_trades without overwriting
+    an existing flash/manual row.
+    """
+    now = datetime.now(SHANGHAI).replace(microsecond=0).isoformat()
+    inserted = 0
+    skipped = 0
+    conn = sqlite3.connect(db_path)
+    try:
+        has_price_kind = "price_kind" in {
+            row[1] for row in conn.execute("PRAGMA table_info(price_records)").fetchall()
+        }
+        for target in targets:
+            category = str(target.get("category") or "").strip()
+            object_name = str(target.get("object_name") or "").strip()
+            variant = str(target.get("variant") or target.get("variant_name") or "").strip()
+            if not category or not object_name:
+                continue
+            rows = conn.execute(
+                """
+                SELECT trade_date, traded_at, id, price
+                FROM market_trades
+                WHERE source_key = ?
+                  AND category = ?
+                  AND object_name = ?
+                  AND COALESCE(variant, '') = ?
+                ORDER BY trade_date ASC, traded_at DESC, id DESC
+                """,
+                (SOURCE_KEY, category, object_name, variant),
+            ).fetchall()
+            last_by_date = {}
+            for trade_date, _traded_at, _row_id, price in rows:
+                day = str(trade_date or "")[:10]
+                if not day or day in last_by_date or price is None:
+                    continue
+                last_by_date[day] = float(price)
+            for day, price in last_by_date.items():
+                existing = conn.execute(
+                    """
+                    SELECT id FROM price_records
+                    WHERE date = ?
+                      AND category = ?
+                      AND object_name = ?
+                      AND COALESCE(variant, '') = ?
+                    LIMIT 1
+                    """,
+                    (day, category, object_name, variant),
+                ).fetchone()
+                if existing:
+                    skipped += 1
+                    continue
+                if dry_run:
+                    inserted += 1
+                    continue
+                if has_price_kind:
+                    conn.execute(
+                        """
+                        INSERT INTO price_records
+                          (date, category, object_name, variant, price, source, note, price_kind, created_at, updated_at)
+                        VALUES (?, ?, ?, ?, ?, ?, ?, 'avg_deal', ?, ?)
+                        """,
+                        (
+                            day,
+                            category,
+                            object_name,
+                            variant,
+                            price,
+                            "千岛泡泡玛特",
+                            "千岛成交回填，当日最后一笔",
+                            now,
+                            now,
+                        ),
+                    )
+                else:
+                    conn.execute(
+                        """
+                        INSERT INTO price_records
+                          (date, category, object_name, variant, price, source, note, created_at, updated_at)
+                        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        """,
+                        (
+                            day,
+                            category,
+                            object_name,
+                            variant,
+                            price,
+                            "千岛泡泡玛特",
+                            "千岛成交回填，当日最后一笔",
+                            now,
+                            now,
+                        ),
+                    )
+                inserted += 1
+        if not dry_run:
+            conn.commit()
+    finally:
+        conn.close()
+    return {"inserted": inserted, "skipped": skipped, "dry_run": dry_run}
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("json_path")
