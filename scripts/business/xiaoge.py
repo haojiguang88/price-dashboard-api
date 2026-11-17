@@ -28,6 +28,8 @@ import requests
 from Cryptodome.Cipher import AES
 from Cryptodome.Util.Padding import pad, unpad
 
+from android_object_alias import fold_object_key
+
 SOURCE_KEY = "xiaoge_phone"
 SOURCE_NAME = "小鸽手机回收"
 BASE_URL = "https://wechat.sanmicun.com"
@@ -193,6 +195,9 @@ def lookup_target(catalog, category, model_name):
         key = normalize_key(text)
         if key and key not in keys:
             keys.append(key)
+    folded = fold_object_key(model_name)
+    if folded and folded not in keys:
+        keys.append(folded)
     for item_category in candidate_categories(category):
         for key in keys:
             found = catalog.get((item_category, key))
@@ -257,6 +262,7 @@ def load_catalog(db_path):
             key for key in {
                 normalize_key(row["object_name"]),
                 normalize_key(strip_brand(row["object_name"])),
+                fold_object_key(row["object_name"]),
             }
             if key
         ]
@@ -345,6 +351,9 @@ def register_target(catalog, category, model_name, bucket):
         key = normalize_key(text)
         if key and key not in keys:
             keys.append(key)
+        folded = fold_object_key(text)
+        if folded and folded not in keys:
+            keys.append(folded)
     for item_category in candidate_categories(category):
         for key in keys:
             catalog.setdefault((item_category, key), bucket)

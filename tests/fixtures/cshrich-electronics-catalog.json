@@ -22,6 +22,11 @@
           "name": "Mate 70",
           "updatedAt": "2026-09-24 10:00:00",
           "variants": [{ "color": "黑色", "settlementPrice": 4200 }]
+        },
+        {
+          "name": "华为pura90 12+256G",
+          "updatedAt": "2026-09-24 10:00:00",
+          "variants": [{ "color": "黑色", "settlementPrice": 4800 }]
         }
       ],
       "181": [

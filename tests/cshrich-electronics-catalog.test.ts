@@ -138,6 +138,12 @@ test("records current CSHRich top categories, skips Apple/Nintendo, and discover
     assert.equal(weeklyTask?.schedule_time, "10:00");
     assert.equal(Number(weeklyTask?.enabled), 1);
 
+    await db.run(
+      `INSERT INTO objects (category_id, name, created_at, updated_at)
+       SELECT id, 'Pura 90 12+256G', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP
+       FROM categories WHERE name = '华为'`
+    );
+
     const syncPayload = runScript(filename, "sync");
     assert.equal(syncPayload.success, true);
     assert.ok(!syncPayload.new_categories?.includes("三星测试"));
@@ -146,7 +152,18 @@ test("records current CSHRich top categories, skips Apple/Nintendo, and discover
       `SELECT external_id FROM cshrich_catalog_categories WHERE external_id = '9999'`
     );
     assert.equal(afterSync.length, 0);
-    assert.deepEqual(await objectNames(db, "华为"), ["Mate 70"]);
+    assert.deepEqual(await objectNames(db, "华为"), ["Mate 70", "华为pura90 12+256G"]);
+    const leftoverAlias = await db.get(
+      `SELECT id FROM objects WHERE name = 'Pura 90 12+256G'`
+    );
+    assert.equal(leftoverAlias, undefined);
+    const puraPrice = await db.get(
+      `SELECT price, source
+       FROM price_records
+       WHERE category = '华为' AND object_name = '华为pura90 12+256G' AND COALESCE(variant, '') = '黑色'`
+    );
+    assert.equal(Number(puraPrice?.price), 4800);
+    assert.equal(puraPrice?.source, "长盛鸿电子产品报价");
     assert.deepEqual(await objectNames(db, "潮玩"), ["某潮玩"]);
     assert.equal((await objectNames(db, "苹果手机")).includes("iPhone 测试机"), false);
 

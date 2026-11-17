@@ -7,6 +7,7 @@ import sqlite3
 from datetime import datetime
 from pathlib import Path
 
+from android_object_alias import ANDROID_CATEGORIES, resolve_canonical_object
 from iphone_backup import (
     fetch_catalog,
     iter_catalog_items,
@@ -75,21 +76,34 @@ def ensure_category(conn, name):
 
 
 def ensure_object_variant(conn, category_id, object_name, variant_name):
-    conn.execute(
-        """
-        INSERT OR IGNORE INTO objects (category_id, name, created_at, updated_at)
-        VALUES (?, ?, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)
-        """,
-        (category_id, object_name),
-    )
-    object_row = conn.execute(
-        """
-        SELECT id, COALESCE(is_archived, 0) AS is_archived
-        FROM objects
-        WHERE category_id = ? AND name = ?
-        """,
-        (category_id, object_name),
-    ).fetchone()
+    category_row = conn.execute("SELECT name FROM categories WHERE id = ?", (category_id,)).fetchone()
+    category_name = category_row["name"] if category_row else ""
+    if category_name in ANDROID_CATEGORIES:
+        object_id = resolve_canonical_object(conn, category_id, category_name, object_name)
+        object_row = conn.execute(
+            """
+            SELECT id, COALESCE(is_archived, 0) AS is_archived
+            FROM objects
+            WHERE id = ?
+            """,
+            (object_id,),
+        ).fetchone() if object_id else None
+    else:
+        conn.execute(
+            """
+            INSERT OR IGNORE INTO objects (category_id, name, created_at, updated_at)
+            VALUES (?, ?, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)
+            """,
+            (category_id, object_name),
+        )
+        object_row = conn.execute(
+            """
+            SELECT id, COALESCE(is_archived, 0) AS is_archived
+            FROM objects
+            WHERE category_id = ? AND name = ?
+            """,
+            (category_id, object_name),
+        ).fetchone()
     if not object_row or int(object_row["is_archived"] or 0) == 1 or not variant_name:
         return
     conn.execute(
