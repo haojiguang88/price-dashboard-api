@@ -14,7 +14,7 @@ import { ELECTRONICS_HIGH_UNIT_PRICE_CATEGORIES } from "../constants/electronics
 import { buildQualityAlertRecheckMetadata } from "../services/priceQualityAlertService";
 import { calculatePriceWorkbenchCoinSilverPremium } from "../services/coinSilverPremiumService";
 import { resolveOriginalPricePremium } from "../services/originalPricePremiumService";
-import { attachMarketBooks, listMarketTrades } from "../services/marketBookService";
+import { attachDailyTradeVolumes, attachMarketBooks, listMarketTrades } from "../services/marketBookService";
 
 const router = express.Router();
 
@@ -1594,7 +1594,10 @@ router.get("/price-records", async (req, res) => {
          ORDER BY pr.date ASC, pr.id ASC`,
         listParams
       );
-      const chartRecords = await attachMarketBooks(db, chartRecordsRaw);
+      const chartRecordsWithBooks = await attachMarketBooks(db, chartRecordsRaw);
+      const chartRecords = String(category) === "泡泡玛特"
+        ? await attachDailyTradeVolumes(db, chartRecordsWithBooks)
+        : chartRecordsWithBooks;
 
       return res.json({
         status: "success",

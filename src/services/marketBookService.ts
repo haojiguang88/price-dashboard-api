@@ -49,6 +49,70 @@ export const marketBookTableExists = async (db: any) => {
   return Boolean(row);
 };
 
+export const marketTradesTableExists = async (db: any) => {
+  const row = await db.get(
+    "SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'market_trades'"
+  );
+  return Boolean(row);
+};
+
+const tradeTargetKey = (category: string, objectName: string, variant: string) => (
+  [category, objectName, variant].join("|")
+);
+
+export const attachDailyTradeVolumes = async <T extends {
+  category?: string;
+  object_name?: string;
+  variant?: string;
+  date?: string;
+}>(db: any, records: T[]) => {
+  if (!records.length || !(await marketTradesTableExists(db))) {
+    return records.map((record) => ({ ...record, trade_volume: 0 }));
+  }
+
+  const targets = [...new Map(records.map((record) => {
+    const category = String(record.category || "").trim();
+    const objectName = String(record.object_name || "").trim();
+    const variant = String(record.variant || "").trim();
+    return [`${tradeTargetKey(category, objectName, variant)}`, { category, objectName, variant }];
+  })).values()].filter((item) => item.category && item.objectName);
+
+  if (!targets.length) {
+    return records.map((record) => ({ ...record, trade_volume: 0 }));
+  }
+
+  const volumeByKey = new Map<string, number>();
+  for (const target of targets) {
+    const rows = await db.all(
+      `SELECT trade_date,
+              COALESCE(SUM(COALESCE(qty, 1)), 0) AS trade_volume
+       FROM market_trades
+       WHERE category = ?
+         AND object_name = ?
+         AND COALESCE(variant, '') = ?
+       GROUP BY trade_date`,
+      [target.category, target.objectName, target.variant]
+    );
+    for (const row of rows || []) {
+      volumeByKey.set(
+        `${tradeTargetKey(target.category, target.objectName, target.variant)}|${String(row.trade_date || "").slice(0, 10)}`,
+        Number(row.trade_volume || 0)
+      );
+    }
+  }
+
+  return records.map((record) => {
+    const category = String(record.category || "").trim();
+    const objectName = String(record.object_name || "").trim();
+    const variant = String(record.variant || "").trim();
+    const date = String(record.date || "").slice(0, 10);
+    return {
+      ...record,
+      trade_volume: volumeByKey.get(`${tradeTargetKey(category, objectName, variant)}|${date}`) || 0
+    };
+  });
+};
+
 const bookTargetKey = (category: string, objectName: string, variant: string, date: string) => (
   [category, objectName, variant, date].join("|")
 );

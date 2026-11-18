@@ -6,7 +6,7 @@ import path from "node:path";
 import test from "node:test";
 import { DatabaseManager, initializeBusinessBaseSchema } from "../src/config/database";
 import { runMigrations } from "../src/migrations";
-import { attachMarketBooks, listMarketTrades } from "../src/services/marketBookService";
+import { attachDailyTradeVolumes, attachMarketBooks, listMarketTrades } from "../src/services/marketBookService";
 
 const pythonBin = path.join(__dirname, "..", ".venv", "bin", "python");
 const bookScriptDir = path.join(__dirname, "..", "scripts", "business");
@@ -142,6 +142,13 @@ print("ok")
       date: "2026-09-14"
     }]);
     assert.equal(empty[0].book, null);
+
+    const withVolume = await attachDailyTradeVolumes(db, [
+      { category: "泡泡玛特", object_name: "嘎子姐", variant: "", date: "2026-09-14" },
+      { category: "泡泡玛特", object_name: "嘎子姐", variant: "", date: "2026-09-15" }
+    ]);
+    assert.equal(withVolume[0].trade_volume, 15);
+    assert.equal(withVolume[1].trade_volume, 0);
   } finally {
     await manager.close();
     await rm(directory, { recursive: true, force: true });
