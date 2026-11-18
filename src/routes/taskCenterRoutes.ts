@@ -840,7 +840,22 @@ async function runBusinessTask(task: TaskRow, config: any, timeoutMs: number): P
   if (task.task_type === 'cshrich_catalog_discover' || task.task_key === 'cshrich_catalog_discover') {
     return runCshrichElectronicsUpdate(config, timeoutMs, taskName, 'discover');
   }
+  if (task.task_type === 'daxiang_yuejiu_price_update' || task.task_key === 'daxiang_yuejiu_price_update') {
+    return runDaxiangYuejiuPriceUpdate(config, timeoutMs, taskName);
+  }
   throw new Error(`生意任务执行器未接入：${task.task_key} / ${task.task_type}`);
+}
+
+async function runDaxiangYuejiuPriceUpdate(config: any, timeoutMs: number, taskName: string): Promise<BusinessTaskRunResult> {
+  const args = ['--db', getDatabasePath()];
+  if (config.dry_run) args.push('--dry-run');
+  if (config.fixture) args.push('--fixture', String(config.fixture));
+  const parsed = await runPythonJsonScript(config, 'daxiang_yuejiu.py', args, '大象悦酒白酒行情更新失败', timeoutMs, taskName);
+  return {
+    message: parsed.message || '大象悦酒白酒行情更新完成',
+    data: parsed,
+    status: getTaskCompletionStatus(parsed)
+  };
 }
 
 

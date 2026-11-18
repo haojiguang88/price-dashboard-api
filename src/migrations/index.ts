@@ -3,6 +3,13 @@ import {
   CSHRICH_ELECTRONICS_SOURCE_KEY,
   CSHRICH_SEEDED_TOP_CATEGORIES
 } from "../constants/electronicsCategories";
+import {
+  ELEPHANT_WINE_CATALOG,
+  ELEPHANT_WINE_CATEGORY_NAME,
+  ELEPHANT_WINE_SNAPSHOT_DATE,
+  ELEPHANT_WINE_SOURCE_KEY,
+  ELEPHANT_WINE_SOURCE_NAME
+} from "../constants/elephantWineCatalog";
 
 // 迁移管理模块
 
@@ -15763,6 +15770,247 @@ ${marker}：大网红本人亲自上阵、加价卖货。币圈一批大佬反�
           }
         }
       }
+    }
+  },
+  {
+    id: '20261118_001_seed_baijiu_daxiang_yuejiu',
+    name: 'Add 白酒 category with 大象悦酒 brand objects, product variants, mappings and 2026-11-18 quotes',
+    run: async (db: any) => {
+      if (!(await migrationTableExists(db, 'categories'))) return;
+      if (!(await migrationTableExists(db, 'objects'))) return;
+      if (!(await migrationTableExists(db, 'variants'))) return;
+
+      let category = await dbGet<{ id: number; name: string }>(
+        db,
+        'SELECT id, name FROM categories WHERE name = ?',
+        [ELEPHANT_WINE_CATEGORY_NAME]
+      );
+      if (!category) {
+        await dbRun(
+          db,
+          'INSERT INTO categories (name, created_at, updated_at) VALUES (?, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)',
+          [ELEPHANT_WINE_CATEGORY_NAME]
+        );
+        category = await dbGet<{ id: number; name: string }>(
+          db,
+          'SELECT id, name FROM categories WHERE name = ?',
+          [ELEPHANT_WINE_CATEGORY_NAME]
+        );
+      }
+      if (!category) throw new Error('Failed to ensure 白酒 category');
+
+      await dbRun(
+        db,
+        "UPDATE categories SET tracking_mode = 'active', is_archived = 0, archived_at = NULL, updated_at = CURRENT_TIMESTAMP WHERE id = ?",
+        [category.id]
+      );
+
+      const objectCache = new Map<string, { id: number; name: string }>();
+      const ensureObject = async (objectName: string) => {
+        const cached = objectCache.get(objectName);
+        if (cached) return cached;
+        await dbRun(
+          db,
+          'INSERT OR IGNORE INTO objects (category_id, name, created_at, updated_at) VALUES (?, ?, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)',
+          [category.id, objectName]
+        );
+        const object = await dbGet<{ id: number; name: string }>(
+          db,
+          'SELECT id, name FROM objects WHERE category_id = ? AND name = ?',
+          [category.id, objectName]
+        );
+        if (!object) throw new Error(`Failed to ensure object ${objectName}`);
+        await dbRun(
+          db,
+          'UPDATE objects SET is_archived = 0, archived_at = NULL, updated_at = CURRENT_TIMESTAMP WHERE id = ?',
+          [object.id]
+        );
+        objectCache.set(objectName, object);
+        return object;
+      };
+
+      for (const item of ELEPHANT_WINE_CATALOG) {
+        const object = await ensureObject(item.objectName);
+        await dbRun(
+          db,
+          'INSERT OR IGNORE INTO variants (object_id, name, created_at, updated_at) VALUES (?, ?, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)',
+          [object.id, item.variantName]
+        );
+        const variant = await dbGet<{ id: number; name: string }>(
+          db,
+          'SELECT id, name FROM variants WHERE object_id = ? AND name = ?',
+          [object.id, item.variantName]
+        );
+        if (!variant) throw new Error(`Failed to ensure variant ${item.objectName}/${item.variantName}`);
+        await dbRun(
+          db,
+          'UPDATE variants SET is_archived = 0, archived_at = NULL, updated_at = CURRENT_TIMESTAMP WHERE id = ?',
+          [variant.id]
+        );
+
+        if (await migrationTableExists(db, 'source_mappings')) {
+          const mappingNote = `大象悦酒 ${item.objectName} / ${item.externalName}，external_key=产品 id ${item.productId}。`;
+          const externalMeta = JSON.stringify({
+            product_id: item.productId,
+            category_name: item.objectName,
+            product_name: item.externalName
+          });
+          await dbRun(
+            db,
+            `INSERT OR IGNORE INTO source_mappings
+               (source_key, source_name, external_key, external_name, external_meta_json,
+                category_id, object_id, variant_id, category_name, object_name, variant_name,
+                status, note)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+            [
+              ELEPHANT_WINE_SOURCE_KEY,
+              ELEPHANT_WINE_SOURCE_NAME,
+              item.productId,
+              item.externalName,
+              externalMeta,
+              category.id,
+              object.id,
+              variant.id,
+              category.name,
+              object.name,
+              variant.name,
+              'enabled',
+              mappingNote
+            ]
+          );
+          await dbRun(
+            db,
+            `UPDATE source_mappings
+             SET source_name = ?,
+                 external_name = ?,
+                 external_meta_json = ?,
+                 category_id = ?,
+                 object_id = ?,
+                 variant_id = ?,
+                 category_name = ?,
+                 object_name = ?,
+                 variant_name = ?,
+                 status = CASE WHEN status = 'disabled' THEN status ELSE 'enabled' END,
+                 note = CASE WHEN status = 'disabled' THEN note ELSE ? END,
+                 updated_at = CURRENT_TIMESTAMP
+             WHERE source_key = ? AND external_key = ?`,
+            [
+              ELEPHANT_WINE_SOURCE_NAME,
+              item.externalName,
+              externalMeta,
+              category.id,
+              object.id,
+              variant.id,
+              category.name,
+              object.name,
+              variant.name,
+              mappingNote,
+              ELEPHANT_WINE_SOURCE_KEY,
+              item.productId
+            ]
+          );
+        }
+
+        if (item.price > 0 && (await migrationTableExists(db, 'price_records'))) {
+          await dbRun(
+            db,
+            `INSERT INTO price_records
+               (date, category, object_name, variant, price, source, note, price_kind, created_at, updated_at)
+             SELECT ?, ?, ?, ?, ?, ?, ?, 'market_reference', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP
+             WHERE NOT EXISTS (
+               SELECT 1
+               FROM price_records
+               WHERE date = ?
+                 AND category = ?
+                 AND object_name = ?
+                 AND COALESCE(variant, '') = ?
+                 AND COALESCE(source, '') = ?
+             )`,
+            [
+              ELEPHANT_WINE_SNAPSHOT_DATE,
+              category.name,
+              object.name,
+              variant.name,
+              item.price,
+              ELEPHANT_WINE_SOURCE_NAME,
+              '',
+              ELEPHANT_WINE_SNAPSHOT_DATE,
+              category.name,
+              object.name,
+              variant.name,
+              ELEPHANT_WINE_SOURCE_NAME
+            ]
+          );
+        }
+      }
+    }
+  },
+  {
+    id: '20261118_002_daxiang_yuejiu_task_and_clear_notes',
+    name: 'Seed 大象悦酒 daily task and clear 涨跌 notes from 白酒 quotes',
+    run: async (db: any) => {
+      if (await migrationTableExists(db, 'price_records')) {
+        await dbRun(
+          db,
+          `UPDATE price_records
+           SET note = '',
+               updated_at = CURRENT_TIMESTAMP
+           WHERE source = ?
+             AND category = ?
+             AND COALESCE(note, '') LIKE ?`,
+          [ELEPHANT_WINE_SOURCE_NAME, ELEPHANT_WINE_CATEGORY_NAME, '大象悦酒行情%']
+        );
+      }
+
+      if (!(await migrationTableExists(db, 'task_center_tasks'))) return;
+
+      const message = '每天 18:00 后拉取大象悦酒白酒行情。无登录无加密；接口非 200 或行情为空时任务失败，不写空价。';
+      await dbRun(
+        db,
+        `INSERT OR IGNORE INTO task_center_tasks
+           (task_key, name, domain, workspace, task_type, enabled, schedule_time, schedule_days, priority, config_json, last_status, last_message)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        [
+          'daxiang_yuejiu_price_update',
+          '大象悦酒白酒行情更新',
+          'price',
+          'business',
+          'daxiang_yuejiu_price_update',
+          1,
+          '18:20',
+          'every_day',
+          37,
+          '{}',
+          'pending',
+          message
+        ]
+      );
+      await dbRun(
+        db,
+        `UPDATE task_center_tasks
+         SET name = ?,
+             task_type = ?,
+             domain = ?,
+             workspace = ?,
+             enabled = 1,
+             schedule_time = CASE WHEN schedule_time IS NULL OR schedule_time = '' THEN ? ELSE schedule_time END,
+             schedule_days = ?,
+             priority = ?,
+             last_message = ?,
+             updated_at = CURRENT_TIMESTAMP
+         WHERE task_key = ?`,
+        [
+          '大象悦酒白酒行情更新',
+          'daxiang_yuejiu_price_update',
+          'price',
+          'business',
+          '18:20',
+          'every_day',
+          37,
+          message,
+          'daxiang_yuejiu_price_update'
+        ]
+      );
     }
   }
 ];

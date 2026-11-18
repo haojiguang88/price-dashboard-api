@@ -1,0 +1,52 @@
+{
+  "code": 200,
+  "message": "成功",
+  "data": {
+    "snapshotList": [
+      {
+        "id": "1107",
+        "snapshot_time_name": "2026-11-18 14:43:14"
+      }
+    ],
+    "categoryList": [
+      {
+        "id": 15,
+        "category_name": "茅台",
+        "productList": [
+          {
+            "id": 252,
+            "product_name": "蛇年茅台原件",
+            "product_price": "2100.00"
+          },
+          {
+            "id": 12,
+            "product_name": "43度飞天茅台原件",
+            "product_price": "4750.00"
+          }
+        ]
+      },
+      {
+        "id": 38,
+        "category_name": "汾酒",
+        "productList": [
+          {
+            "id": 213,
+            "product_name": "高度汾20原件",
+            "product_price": "2110.00"
+          }
+        ]
+      },
+      {
+        "id": 99,
+        "category_name": "测试新厂",
+        "productList": [
+          {
+            "id": 9999,
+            "product_name": "新厂样酒原件",
+            "product_price": "123.00"
+          }
+        ]
+      }
+    ]
+  }
+}
