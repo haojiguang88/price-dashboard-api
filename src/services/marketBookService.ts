@@ -56,6 +56,12 @@ export const marketTradesTableExists = async (db: any) => {
   return Boolean(row);
 };
 
+const QIANGDAO_DAILY_VOLUME_CATEGORIES = new Set(["泡泡玛特", "宝可梦"]);
+
+export const shouldAttachQiandaoDailyVolume = (category: unknown) => (
+  QIANGDAO_DAILY_VOLUME_CATEGORIES.has(String(category || "").trim())
+);
+
 const tradeTargetKey = (category: string, objectName: string, variant: string) => (
   [category, objectName, variant].join("|")
 );

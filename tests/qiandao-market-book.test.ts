@@ -6,7 +6,7 @@ import path from "node:path";
 import test from "node:test";
 import { DatabaseManager, initializeBusinessBaseSchema } from "../src/config/database";
 import { runMigrations } from "../src/migrations";
-import { attachDailyTradeVolumes, attachMarketBooks, listMarketTrades } from "../src/services/marketBookService";
+import { attachDailyTradeVolumes, attachMarketBooks, listMarketTrades, shouldAttachQiandaoDailyVolume } from "../src/services/marketBookService";
 
 const pythonBin = path.join(__dirname, "..", ".venv", "bin", "python");
 const bookScriptDir = path.join(__dirname, "..", "scripts", "business");
@@ -149,6 +149,20 @@ print("ok")
     ]);
     assert.equal(withVolume[0].trade_volume, 15);
     assert.equal(withVolume[1].trade_volume, 0);
+
+    await db.run(
+      `INSERT INTO market_trades
+         (external_id, category, object_name, variant, source_key, traded_at, trade_date, price, qty, created_at, updated_at)
+       VALUES ('p1', '宝可梦', '30周年庆典统计', '30周年庆典统计', 'qiandao_popmart', '2026-10-11T10:00:00+08:00', '2026-10-11', 398, 4, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)`
+    );
+    const pokemonVolume = await attachDailyTradeVolumes(db, [
+      { category: "宝可梦", object_name: "30周年庆典统计", variant: "30周年庆典统计", date: "2026-10-11" },
+      { category: "宝可梦", object_name: "30周年庆典统计", variant: "30周年庆典统计", date: "2026-10-12" }
+    ]);
+    assert.equal(pokemonVolume[0].trade_volume, 4);
+    assert.equal(pokemonVolume[1].trade_volume, 0);
+    assert.equal(shouldAttachQiandaoDailyVolume("宝可梦"), true);
+    assert.equal(shouldAttachQiandaoDailyVolume("游戏机"), false);
   } finally {
     await manager.close();
     await rm(directory, { recursive: true, force: true });
