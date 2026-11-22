@@ -6,7 +6,14 @@ import path from "node:path";
 import test from "node:test";
 import { DatabaseManager, initializeBusinessBaseSchema } from "../src/config/database";
 import { runMigrations } from "../src/migrations";
-import { attachDailyTradeVolumes, attachMarketBooks, listMarketTrades, shouldAttachQiandaoDailyVolume } from "../src/services/marketBookService";
+import {
+  attachDailyTradeVolumes,
+  attachMarketBooks,
+  listMarketTrades,
+  loadQiandaoThirtyDayVolumeRanking,
+  shouldAttachQiandaoDailyVolume,
+  shiftDateKey
+} from "../src/services/marketBookService";
 
 const pythonBin = path.join(__dirname, "..", ".venv", "bin", "python");
 const bookScriptDir = path.join(__dirname, "..", "scripts", "business");
@@ -163,6 +170,60 @@ print("ok")
     assert.equal(pokemonVolume[1].trade_volume, 0);
     assert.equal(shouldAttachQiandaoDailyVolume("宝可梦"), true);
     assert.equal(shouldAttachQiandaoDailyVolume("游戏机"), false);
+  } finally {
+    await manager.close();
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
+test("ranks Qiandao 30-day volume by qty and compares the previous window", async () => {
+  const directory = await mkdtemp(path.join(os.tmpdir(), "qiandao-volume-rank-"));
+  const filename = path.join(directory, "business.db");
+  const manager = new DatabaseManager({
+    filename,
+    allowCreate: true,
+    initialize: initializeBusinessBaseSchema
+  });
+  try {
+    await manager.getDb();
+    await runMigrations(filename);
+    const db = await manager.getDb();
+    const asOf = "2026-11-21";
+    const recent = shiftDateKey(asOf, -2);
+    const older = shiftDateKey(asOf, -40);
+    await db.run(
+      `INSERT INTO market_trades
+         (external_id, category, object_name, variant, source_key, traded_at, trade_date, price, qty, created_at, updated_at)
+       VALUES
+         ('hot-1', '泡泡玛特', '福袋专属', '飞行员', 'qiandao_popmart', ?, ?, 4000, 10, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP),
+         ('hot-2', '泡泡玛特', '福袋专属', '飞行员', 'qiandao_popmart', ?, ?, 4000, 8, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP),
+         ('latte-now', '泡泡玛特', '福袋专属', '拿铁', 'qiandao_popmart', ?, ?, 2200, 5, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP),
+         ('old-1', '泡泡玛特', '福袋专属', '拿铁', 'qiandao_popmart', ?, ?, 2200, 50, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP),
+         ('poke-1', '宝可梦', '30周年庆典统计', '30周年庆典统计', 'qiandao_popmart', ?, ?, 398, 4, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP),
+         ('game-1', '游戏机', 'PS5 Pro国行数字', '', 'dongxu_game_console', ?, ?, 8200, 9, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)`,
+      [
+        `${recent}T10:00:00+08:00`, recent,
+        `${recent}T12:00:00+08:00`, recent,
+        `${recent}T09:00:00+08:00`, recent,
+        `${older}T10:00:00+08:00`, older,
+        `${recent}T11:00:00+08:00`, recent,
+        `${recent}T11:00:00+08:00`, recent
+      ]
+    );
+
+    const ranking = await loadQiandaoThirtyDayVolumeRanking(db, { asOfDate: asOf, limit: 10 });
+    assert.equal(ranking.length, 3);
+    assert.equal(ranking[0].variant_name, "飞行员");
+    assert.equal(ranking[0].qty_30d, 18);
+    assert.equal(ranking[0].qty_prev_30d, 0);
+    const latte = ranking.find((item) => item.variant_name === "拿铁");
+    assert.ok(latte);
+    assert.equal(latte.qty_30d, 5);
+    assert.equal(latte.qty_prev_30d, 50);
+    assert.equal(latte.qty_change, -45);
+    assert.equal(ranking[2].category_name, "宝可梦");
+    assert.equal(ranking[2].qty_30d, 4);
+    assert.ok(!ranking.some((item) => item.category_name === "游戏机"));
   } finally {
     await manager.close();
     await rm(directory, { recursive: true, force: true });

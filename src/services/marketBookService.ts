@@ -56,11 +56,114 @@ export const marketTradesTableExists = async (db: any) => {
   return Boolean(row);
 };
 
-const QIANGDAO_DAILY_VOLUME_CATEGORIES = new Set(["泡泡玛特", "宝可梦"]);
+export const QIANGDAO_DAILY_VOLUME_CATEGORIES = ["泡泡玛特", "宝可梦"] as const;
+
+const QIANGDAO_DAILY_VOLUME_CATEGORY_SET = new Set<string>(QIANGDAO_DAILY_VOLUME_CATEGORIES);
 
 export const shouldAttachQiandaoDailyVolume = (category: unknown) => (
-  QIANGDAO_DAILY_VOLUME_CATEGORIES.has(String(category || "").trim())
+  QIANGDAO_DAILY_VOLUME_CATEGORY_SET.has(String(category || "").trim())
 );
+
+const DATE_ONLY = /^\d{4}-\d{2}-\d{2}$/;
+
+export const shanghaiDateKey = (value = new Date()) => (
+  new Intl.DateTimeFormat("en-CA", {
+    timeZone: "Asia/Shanghai",
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit"
+  }).format(value)
+);
+
+export const shiftDateKey = (dateKey: string, days: number) => {
+  const [year, month, day] = dateKey.split("-").map(Number);
+  const next = new Date(Date.UTC(year, month - 1, day + days));
+  return next.toISOString().slice(0, 10);
+};
+
+export type QiandaoVolumeRankingItem = {
+  label: string;
+  category_name: string;
+  object_name: string;
+  variant_name: string;
+  qty_30d: number;
+  days_30d: number;
+  avg_30d: number;
+  qty_prev_30d: number;
+  qty_change: number;
+  qty_change_percent: number | null;
+  window_start: string;
+  window_end: string;
+};
+
+export const loadQiandaoThirtyDayVolumeRanking = async (
+  db: any,
+  options: { asOfDate?: string; limit?: number } = {}
+): Promise<QiandaoVolumeRankingItem[]> => {
+  if (!(await marketTradesTableExists(db))) return [];
+  const asOfDate = DATE_ONLY.test(String(options.asOfDate || ""))
+    ? String(options.asOfDate)
+    : shanghaiDateKey();
+  const limit = Number.isInteger(options.limit) && Number(options.limit) > 0
+    ? Math.min(Number(options.limit), 40)
+    : 20;
+  const lastStart = shiftDateKey(asOfDate, -29);
+  const prevStart = shiftDateKey(asOfDate, -59);
+  const placeholders = QIANGDAO_DAILY_VOLUME_CATEGORIES.map(() => "?").join(", ");
+  const rows = await db.all(
+    `SELECT
+        category,
+        object_name,
+        COALESCE(variant, '') AS variant,
+        SUM(CASE WHEN trade_date >= ? THEN COALESCE(qty, 1) ELSE 0 END) AS qty_30d,
+        COUNT(DISTINCT CASE WHEN trade_date >= ? THEN trade_date END) AS days_30d,
+        SUM(
+          CASE
+            WHEN trade_date >= ? AND trade_date < ? THEN COALESCE(qty, 1)
+            ELSE 0
+          END
+        ) AS qty_prev_30d
+     FROM market_trades
+     WHERE category IN (${placeholders})
+       AND trade_date >= ?
+     GROUP BY category, object_name, COALESCE(variant, '')
+     HAVING qty_30d > 0
+     ORDER BY qty_30d DESC, days_30d DESC, object_name ASC
+     LIMIT ?`,
+    [
+      lastStart,
+      lastStart,
+      prevStart,
+      lastStart,
+      ...QIANGDAO_DAILY_VOLUME_CATEGORIES,
+      prevStart,
+      limit
+    ]
+  );
+
+  return (rows || []).map((row: any) => {
+    const qty30 = Math.trunc(Number(row.qty_30d) || 0);
+    const days30 = Math.trunc(Number(row.days_30d) || 0);
+    const prev30 = Math.trunc(Number(row.qty_prev_30d) || 0);
+    const category = String(row.category || "").trim();
+    const objectName = String(row.object_name || "").trim();
+    const variantName = String(row.variant || "").trim();
+    return {
+      label: [category, objectName, variantName].filter(Boolean).join(" / "),
+      category_name: category,
+      object_name: objectName,
+      variant_name: variantName,
+      qty_30d: qty30,
+      days_30d: days30,
+      avg_30d: days30 > 0 ? Math.round((qty30 / days30) * 10) / 10 : 0,
+      qty_prev_30d: prev30,
+      qty_change: qty30 - prev30,
+      qty_change_percent: prev30 > 0 ? Math.round(((qty30 - prev30) / prev30) * 1000) / 10 : null,
+      window_start: lastStart,
+      window_end: asOfDate
+    };
+  });
+};
 
 const tradeTargetKey = (category: string, objectName: string, variant: string) => (
   [category, objectName, variant].join("|")

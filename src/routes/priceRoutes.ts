@@ -14,9 +14,22 @@ import { ELECTRONICS_HIGH_UNIT_PRICE_CATEGORIES } from "../constants/electronics
 import { buildQualityAlertRecheckMetadata } from "../services/priceQualityAlertService";
 import { calculatePriceWorkbenchCoinSilverPremium } from "../services/coinSilverPremiumService";
 import { resolveOriginalPricePremium } from "../services/originalPricePremiumService";
-import { attachDailyTradeVolumes, attachMarketBooks, listMarketTrades, shouldAttachQiandaoDailyVolume } from "../services/marketBookService";
+import {
+  attachDailyTradeVolumes,
+  attachMarketBooks,
+  listMarketTrades,
+  loadQiandaoThirtyDayVolumeRanking,
+  shouldAttachQiandaoDailyVolume,
+  type QiandaoVolumeRankingItem
+} from "../services/marketBookService";
 
 const router = express.Router();
+
+type QiandaoVolumeInsightRow = QiandaoVolumeRankingItem & {
+  category_id: number | null;
+  object_id: number | null;
+  variant_id: number | null;
+};
 
 interface PriceRecordRow {
   id: number;
@@ -1014,6 +1027,7 @@ const buildPriceInsights = (records: PriceRecordRow[]) => {
         latest_date_records: 0,
         active_series_last_7d: 0,
         stale_series_over_14d: 0,
+        qiandao_volume_sku_count: 0,
         suspected_anomaly_count: 0
       },
       category_summary: [],
@@ -1024,6 +1038,7 @@ const buildPriceInsights = (records: PriceRecordRow[]) => {
       record_highs: [],
       record_lows: [],
       stale_targets: [],
+      qiandao_volumes: [] as QiandaoVolumeInsightRow[],
       suspected_anomalies: [],
       recent_dates: [],
       analysis_assistant: buildPriceAnalysisAssistant([], [], "")
@@ -1180,6 +1195,7 @@ const buildPriceInsights = (records: PriceRecordRow[]) => {
       latest_date_records: dateCounts.get(latestDate) || 0,
       active_series_last_7d: activeSeries.length,
       stale_series_over_14d: staleSeries.length,
+      qiandao_volume_sku_count: 0,
       suspected_anomaly_count: suspectedAnomalies.length
     },
     category_summary: categorySummary,
@@ -1212,10 +1228,8 @@ const buildPriceInsights = (records: PriceRecordRow[]) => {
       .sort((a, b) => toDateValue(b.current_date) - toDateValue(a.current_date) || a.current_price - b.current_price)
       .slice(0, 10)
       .map(toInsightItem),
-    stale_targets: staleSeries
-      .sort((a, b) => b.days_since_latest - a.days_since_latest || b.record_count - a.record_count)
-      .slice(0, 20)
-      .map(toInsightItem),
+    stale_targets: [],
+    qiandao_volumes: [] as QiandaoVolumeInsightRow[],
     suspected_anomalies: suspectedAnomalies,
     recent_dates: [...dateCounts.entries()]
       .sort((a, b) => toDateValue(b[0]) - toDateValue(a[0]))
@@ -1367,14 +1381,46 @@ router.post("/price-records/quality-alerts/:alertKey/recheck", async (req, res) 
   }
 });
 
+const attachQiandaoVolumeTargetIds = (
+  rows: QiandaoVolumeRankingItem[],
+  maps: Awaited<ReturnType<typeof getTargetIdMaps>>
+): QiandaoVolumeInsightRow[] => (
+  rows.flatMap((row) => {
+    const categoryId = maps.categoryIds.get(row.category_name) || null;
+    if (!categoryId || maps.archivedCategories.has(row.category_name)) return [];
+    const objectId = maps.objectIds.get(`${categoryId}|${row.object_name}`) || null;
+    if (objectId && maps.archivedObjects.has(`${categoryId}|${row.object_name}`)) return [];
+    const variantId = objectId && row.variant_name
+      ? maps.variantIds.get(`${objectId}|${row.variant_name}`) || null
+      : null;
+    if (objectId && row.variant_name && maps.archivedVariants.has(`${objectId}|${row.variant_name}`)) {
+      return [];
+    }
+    return [{
+      ...row,
+      category_id: categoryId,
+      object_id: objectId,
+      variant_id: variantId
+    }];
+  })
+);
+
 router.get("/price-records/insights", async (req, res) => {
   try {
     const db = await getDb();
     const records = await loadActivePriceRows(db);
+    const insights = buildPriceInsights(records);
+    const maps = await getTargetIdMaps(db);
+    const qiandaoVolumes = attachQiandaoVolumeTargetIds(
+      await loadQiandaoThirtyDayVolumeRanking(db),
+      maps
+    );
+    insights.overview.qiandao_volume_sku_count = qiandaoVolumes.length;
+    insights.qiandao_volumes = qiandaoVolumes;
 
     res.json({
       status: "success",
-      data: buildPriceInsights(records)
+      data: insights
     });
   } catch (error) {
     const errorMessage = error instanceof Error ? error.message : String(error);
