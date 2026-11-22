@@ -211,7 +211,7 @@ test("ranks Qiandao 30-day volume by qty and compares the previous window", asyn
       ]
     );
 
-    const ranking = await loadQiandaoThirtyDayVolumeRanking(db, { asOfDate: asOf, limit: 10 });
+    const ranking = await loadQiandaoThirtyDayVolumeRanking(db, { asOfDate: asOf });
     assert.equal(ranking.length, 3);
     assert.equal(ranking[0].variant_name, "飞行员");
     assert.equal(ranking[0].qty_30d, 18);

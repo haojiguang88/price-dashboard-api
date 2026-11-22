@@ -105,11 +105,21 @@ export const loadQiandaoThirtyDayVolumeRanking = async (
     ? String(options.asOfDate)
     : shanghaiDateKey();
   const limit = Number.isInteger(options.limit) && Number(options.limit) > 0
-    ? Math.min(Number(options.limit), 40)
-    : 20;
+    ? Math.min(Number(options.limit), 200)
+    : null;
   const lastStart = shiftDateKey(asOfDate, -29);
   const prevStart = shiftDateKey(asOfDate, -59);
   const placeholders = QIANGDAO_DAILY_VOLUME_CATEGORIES.map(() => "?").join(", ");
+  const params: Array<string | number> = [
+    lastStart,
+    lastStart,
+    prevStart,
+    lastStart,
+    ...QIANGDAO_DAILY_VOLUME_CATEGORIES,
+    prevStart
+  ];
+  const limitSql = limit == null ? "" : " LIMIT ?";
+  if (limit != null) params.push(limit);
   const rows = await db.all(
     `SELECT
         category,
@@ -128,17 +138,8 @@ export const loadQiandaoThirtyDayVolumeRanking = async (
        AND trade_date >= ?
      GROUP BY category, object_name, COALESCE(variant, '')
      HAVING qty_30d > 0
-     ORDER BY qty_30d DESC, days_30d DESC, object_name ASC
-     LIMIT ?`,
-    [
-      lastStart,
-      lastStart,
-      prevStart,
-      lastStart,
-      ...QIANGDAO_DAILY_VOLUME_CATEGORIES,
-      prevStart,
-      limit
-    ]
+     ORDER BY qty_30d DESC, days_30d DESC, object_name ASC${limitSql}`,
+    params
   );
 
   return (rows || []).map((row: any) => {
