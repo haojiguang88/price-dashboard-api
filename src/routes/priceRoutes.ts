@@ -1165,7 +1165,7 @@ const buildPriceInsights = (records: PriceRecordRow[]) => {
   const suspectedAnomalies = jumps
     .filter(isStrongPriceJump)
     .sort((a, b) => Math.abs(b.change_percent) - Math.abs(a.change_percent))
-    .slice(0, 20)
+    .slice(0, 40)
     .map(toJumpInsightItem);
 
   const categorySummary = [...categoryCounts.entries()].map(([category, totalRecords]) => {
@@ -1202,31 +1202,31 @@ const buildPriceInsights = (records: PriceRecordRow[]) => {
     latest_moves: activeSeries
       .filter(item => item.change_percent !== null)
       .sort((a, b) => Math.abs(b.change_percent || 0) - Math.abs(a.change_percent || 0))
-      .slice(0, 12)
+      .slice(0, 40)
       .map(toInsightItem),
     period_gainers: activeSeries
       .filter(item => item.period_change_percent !== null)
       .sort((a, b) => (b.period_change_percent || 0) - (a.period_change_percent || 0))
-      .slice(0, 10)
+      .slice(0, 40)
       .map(toInsightItem),
     period_losers: activeSeries
       .filter(item => item.period_change_percent !== null)
       .sort((a, b) => (a.period_change_percent || 0) - (b.period_change_percent || 0))
-      .slice(0, 10)
+      .slice(0, 40)
       .map(toInsightItem),
     drawdowns: activeSeries
       .sort((a, b) => a.drawdown_percent - b.drawdown_percent)
-      .slice(0, 12)
+      .slice(0, 40)
       .map(toInsightItem),
     record_highs: activeSeries
       .filter(item => item.record_count >= 2 && item.historical_high_break_percent !== null)
       .sort((a, b) => toDateValue(b.current_date) - toDateValue(a.current_date) || b.current_price - a.current_price)
-      .slice(0, 10)
+      .slice(0, 40)
       .map(toInsightItem),
     record_lows: activeSeries
       .filter(item => item.record_count >= 2 && item.historical_low_break_percent !== null)
       .sort((a, b) => toDateValue(b.current_date) - toDateValue(a.current_date) || a.current_price - b.current_price)
-      .slice(0, 10)
+      .slice(0, 40)
       .map(toInsightItem),
     stale_targets: [],
     qiandao_volumes: [] as QiandaoVolumeInsightRow[],
