@@ -649,6 +649,37 @@ async function runPopMartPriceUpdate(config: any, timeoutMs: number, taskName: s
   };
 }
 
+async function runYoupinCs2PriceUpdate(config: any, timeoutMs: number, taskName: string): Promise<BusinessTaskRunResult> {
+  const args = [
+    '--db',
+    getDatabasePath(),
+    '--category',
+    String(config.category || 'CS2饰品'),
+    '--source-name',
+    getTaskSourceName(config, '悠悠有品')
+  ];
+  if (config.date) args.push('--date', String(config.date));
+  if (config.limit != null && config.limit !== '') args.push('--limit', String(config.limit));
+  if (config.interval != null && config.interval !== '') args.push('--interval', String(config.interval));
+  if (config.dry_run) args.push('--dry-run');
+  const parsed = await runPythonJsonScript(
+    config,
+    'youpin_cs2.py',
+    args,
+    '悠悠 CS2 价格更新失败',
+    timeoutMs,
+    taskName
+  );
+  const unmappedText = Array.isArray(parsed.unmapped_enabled_objects) && parsed.unmapped_enabled_objects.length > 0
+    ? `；待确认映射 ${parsed.unmapped_enabled_objects.join('、')}`
+    : '';
+  return {
+    message: `${parsed.message || '悠悠 CS2 价格更新完成'}${unmappedText}`,
+    data: parsed,
+    status: getTaskCompletionStatus(parsed)
+  };
+}
+
 async function runQiandaoGoclientDaily(config: any, timeoutMs: number, taskName: string): Promise<BusinessTaskRunResult> {
   const args = ['--db', getDatabasePath()];
   if (config.goclient_dir) args.push('--goclient-dir', String(config.goclient_dir));
@@ -843,6 +874,9 @@ async function runBusinessTask(task: TaskRow, config: any, timeoutMs: number): P
   }
   if (task.task_type === 'qiandao_goclient_daily' || task.task_key === 'qiandao_goclient_daily') {
     return runQiandaoGoclientDaily(config, timeoutMs, taskName);
+  }
+  if (task.task_type === 'youpin_cs2_price_update' || task.task_key === 'youpin_cs2_price_update') {
+    return runYoupinCs2PriceUpdate(config, timeoutMs, taskName);
   }
   if (task.task_type === 'bjhq_daily_checkin' || task.task_key === 'bjhq_daily_checkin') {
     return runBjhqCheckin(config, timeoutMs, taskName);

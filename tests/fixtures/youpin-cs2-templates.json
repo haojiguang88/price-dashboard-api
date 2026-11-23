@@ -1,0 +1,152 @@
+{
+  "templates": {
+    "Code": 0,
+    "Msg": "success",
+    "Data": [
+      {
+        "Id": "1001",
+        "CommodityName": "Fever 武器箱",
+        "CommodityHashName": "Fever Case",
+        "Price": 12.8,
+        "OnSaleCount": 4200,
+        "PurchasePrice": 11.5,
+        "OnPurchaseCount": 180
+      },
+      {
+        "Id": "1002",
+        "CommodityName": "Gallery 武器箱",
+        "CommodityHashName": "Gallery Case",
+        "Price": 6.4,
+        "OnSaleCount": 3100,
+        "PurchasePrice": 5.9,
+        "OnPurchaseCount": 96
+      },
+      {
+        "Id": "1003",
+        "CommodityName": "Kilowatt 武器箱",
+        "CommodityHashName": "Kilowatt Case",
+        "Price": 3.2,
+        "OnSaleCount": 5400,
+        "PurchasePrice": 2.9,
+        "OnPurchaseCount": 210
+      },
+      {
+        "Id": "1004",
+        "CommodityName": "Revolution 武器箱",
+        "CommodityHashName": "Revolution Case",
+        "Price": 2.1,
+        "OnSaleCount": 6100,
+        "PurchasePrice": 1.8,
+        "OnPurchaseCount": 140
+      },
+      {
+        "Id": "1005",
+        "CommodityName": "梦魇武器箱",
+        "CommodityHashName": "Dreams & Nightmares Case",
+        "Price": 1.6,
+        "OnSaleCount": 8900,
+        "PurchasePrice": 1.4,
+        "OnPurchaseCount": 260
+      },
+      {
+        "Id": "2001",
+        "CommodityName": "AK-47 | 红线 (久经沙场)",
+        "CommodityHashName": "AK-47 | Redline (Field-Tested)",
+        "Price": 88.5,
+        "OnSaleCount": 320,
+        "PurchasePrice": 80.2,
+        "OnPurchaseCount": 45
+      },
+      {
+        "Id": "2002",
+        "CommodityName": "StatTrak™ AK-47 | 红线 (久经沙场)",
+        "CommodityHashName": "StatTrak™ AK-47 | Redline (Field-Tested)",
+        "Price": 210.0,
+        "OnSaleCount": 12,
+        "PurchasePrice": 180.0,
+        "OnPurchaseCount": 3
+      },
+      {
+        "Id": "2003",
+        "CommodityName": "AK-47 | 传承 (久经沙场)",
+        "CommodityHashName": "AK-47 | Inheritance (Field-Tested)",
+        "Price": 46.0,
+        "OnSaleCount": 210,
+        "PurchasePrice": 41.5,
+        "OnPurchaseCount": 28
+      },
+      {
+        "Id": "2004",
+        "CommodityName": "AK-47 | 石板 (略有磨损)",
+        "CommodityHashName": "AK-47 | Slate (Minimal Wear)",
+        "Price": 9.8,
+        "OnSaleCount": 760,
+        "PurchasePrice": 8.6,
+        "OnPurchaseCount": 52
+      },
+      {
+        "Id": "2005",
+        "CommodityName": "AWP | Duality (久经沙场)",
+        "CommodityHashName": "AWP | Duality (Field-Tested)",
+        "Price": 38.4,
+        "OnSaleCount": 190,
+        "PurchasePrice": 34.0,
+        "OnPurchaseCount": 22
+      },
+      {
+        "Id": "2006",
+        "CommodityName": "AWP | 彩色色散 (久经沙场)",
+        "CommodityHashName": "AWP | Chromatic Aberration (Field-Tested)",
+        "Price": 27.6,
+        "OnSaleCount": 240,
+        "PurchasePrice": 24.8,
+        "OnPurchaseCount": 31
+      },
+      {
+        "Id": "2007",
+        "CommodityName": "M4A1-S | 黑莲花 (久经沙场)",
+        "CommodityHashName": "M4A1-S | Black Lotus (Field-Tested)",
+        "Price": 18.9,
+        "OnSaleCount": 280,
+        "PurchasePrice": 16.4,
+        "OnPurchaseCount": 19
+      },
+      {
+        "Id": "2008",
+        "CommodityName": "USP-S | Printstream (久经沙场)",
+        "CommodityHashName": "USP-S | Printstream (Field-Tested)",
+        "Price": 142.0,
+        "OnSaleCount": 88,
+        "PurchasePrice": 128.5,
+        "OnPurchaseCount": 14
+      },
+      {
+        "Id": "2009",
+        "CommodityName": "Desert Eagle | Printstream (久经沙场)",
+        "CommodityHashName": "Desert Eagle | Printstream (Field-Tested)",
+        "Price": 96.3,
+        "OnSaleCount": 110,
+        "PurchasePrice": 87.0,
+        "OnPurchaseCount": 17
+      },
+      {
+        "Id": "2010",
+        "CommodityName": "Glock-18 | 水灵 (久经沙场)",
+        "CommodityHashName": "Glock-18 | Water Elemental (Field-Tested)",
+        "Price": 14.2,
+        "OnSaleCount": 410,
+        "PurchasePrice": 12.6,
+        "OnPurchaseCount": 36
+      },
+      {
+        "Id": "3001",
+        "CommodityName": "Austin 2025 Contenders Sticker Capsule",
+        "CommodityHashName": "Austin 2025 Contenders Sticker Capsule",
+        "Price": 4.5,
+        "OnSaleCount": 1500,
+        "PurchasePrice": 3.9,
+        "OnPurchaseCount": 70
+      }
+    ]
+  }
+}

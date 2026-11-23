@@ -28,6 +28,8 @@ const TASK_CHILD_ENV_ALLOWLIST = new Set([
   "AIRMB_COOKIE",
   "BJHQ_TOKEN",
   "BJHQ_USER_ID",
+  "YOUPIN_TOKEN",
+  "YOUPIN_AUTHORIZATION",
   "SSL_CERT_FILE",
   "REQUESTS_CA_BUNDLE",
   "CURL_CA_BUNDLE",
@@ -41,7 +43,7 @@ const TASK_CHILD_ENV_ALLOWLIST = new Set([
   "QIANGDAO_GOCLIENT_BIN"
 ]);
 
-const TASK_CHILD_ENV_PREFIXES = ["AIRMB_", "LC_"];
+const TASK_CHILD_ENV_PREFIXES = ["AIRMB_", "LC_", "YOUPIN_"];
 
 /** Never honor DB/API config.python — that field is attacker-controlled via task config updates. */
 export function resolveTaskPython(config?: { python?: unknown } | null) {

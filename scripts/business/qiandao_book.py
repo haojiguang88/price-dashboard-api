@@ -502,7 +502,7 @@ def _book_has_ask(book):
     )
 
 
-def _load_snapshot_row(conn, record, date_text):
+def _load_snapshot_row(conn, record, date_text, source_key=SOURCE_KEY):
     return conn.execute(
         """
         SELECT id, flash_min_price, flash_selling_qty, ask_qty, bid_qty, bid_price,
@@ -512,7 +512,7 @@ def _load_snapshot_row(conn, record, date_text):
           AND COALESCE(variant, '') = ? AND date = ?
         """,
         (
-            SOURCE_KEY,
+            source_key,
             record["category"],
             record["object"],
             str(record.get("variant") or ""),
@@ -521,9 +521,9 @@ def _load_snapshot_row(conn, record, date_text):
     ).fetchone()
 
 
-def merge_existing_book(conn, record, book):
+def merge_existing_book(conn, record, book, source_key=SOURCE_KEY):
     """Keep bid/flash from an App snapshot when a later HTML scrape omitted them."""
-    existing = _load_snapshot_row(conn, record, record["price_date"])
+    existing = _load_snapshot_row(conn, record, record["price_date"], source_key=source_key)
     replace_bid = _book_has_bid(book)
     replace_ask = _book_has_ask(book)
     merged = dict(book)
@@ -543,17 +543,18 @@ def merge_existing_book(conn, record, book):
     return merged, replace_bid, replace_ask
 
 
-def upsert_market_book(db_path, record, book, dry_run=False):
+def upsert_market_book(db_path, record, book, dry_run=False, source_key=None):
     date_text = record["price_date"]
     variant = str(record.get("variant") or "")
     captured_at = shanghai_now_iso()
     trades = list(book.get("trades") or [])
     sweep_hint = 0
     stored_trades = []
+    book_source = source_key or SOURCE_KEY
     conn = sqlite3.connect(db_path)
     try:
         conn.execute("PRAGMA foreign_keys = ON")
-        merged, replace_bid, replace_ask = merge_existing_book(conn, record, book)
+        merged, replace_bid, replace_ask = merge_existing_book(conn, record, book, source_key=book_source)
         chosen = choose_display_price(merged)
         payload = {
             **chosen,
@@ -588,7 +589,7 @@ def upsert_market_book(db_path, record, book, dry_run=False):
                 record["object"],
                 variant,
                 date_text,
-                SOURCE_KEY,
+                book_source,
                 chosen["flash_min_price"],
                 chosen["flash_selling_qty"],
                 chosen["ask_qty"],
@@ -608,7 +609,7 @@ def upsert_market_book(db_path, record, book, dry_run=False):
             SELECT id FROM market_book_snapshots
             WHERE source_key = ? AND category = ? AND object_name = ? AND variant = ? AND date = ?
             """,
-            (SOURCE_KEY, record["category"], record["object"], variant, date_text),
+            (book_source, record["category"], record["object"], variant, date_text),
         ).fetchone()
         snapshot_id = snapshot[0]
         for side, levels, replace in (
@@ -651,7 +652,7 @@ def upsert_market_book(db_path, record, book, dry_run=False):
                     record["category"],
                     record["object"],
                     variant,
-                    SOURCE_KEY,
+                    book_source,
                     trade["traded_at"],
                     trade["trade_date"],
                     trade["price"],
@@ -668,7 +669,7 @@ def upsert_market_book(db_path, record, book, dry_run=False):
             FROM market_trades
             WHERE source_key = ? AND category = ? AND object_name = ? AND variant = ? AND trade_date = ?
             """,
-            (SOURCE_KEY, record["category"], record["object"], variant, date_text),
+            (book_source, record["category"], record["object"], variant, date_text),
         ).fetchall()
         sweep_hint = detect_sweep([
             {"buyer_account_id": row[0], "qty": row[1], "traded_at": row[2]}

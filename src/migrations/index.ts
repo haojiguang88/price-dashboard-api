@@ -10,6 +10,13 @@ import {
   ELEPHANT_WINE_SOURCE_KEY,
   ELEPHANT_WINE_SOURCE_NAME
 } from "../constants/elephantWineCatalog";
+import {
+  YOUPIN_CS2_CATALOG,
+  YOUPIN_CS2_CATEGORY_NAME,
+  YOUPIN_CS2_SOURCE_KEY,
+  YOUPIN_CS2_SOURCE_NAME,
+  YOUPIN_CS2_TASK_KEY
+} from "../constants/youpinCs2Catalog";
 
 // 迁移管理模块
 
@@ -16067,6 +16074,199 @@ ${marker}：大网红本人亲自上阵、加价卖货。币圈一批大佬反�
           configJson,
           message,
           'qiandao_goclient_daily'
+        ]
+      );
+    }
+  },
+  {
+    id: '20261123_002_seed_youpin_cs2',
+    name: 'Seed CS2 circulating SKUs, Youpin mappings and daily quote task',
+    run: async (db: any) => {
+      if (!(await migrationTableExists(db, 'categories'))) return;
+      if (!(await migrationTableExists(db, 'objects'))) return;
+      if (!(await migrationTableExists(db, 'variants'))) return;
+
+      let category = await dbGet<{ id: number; name: string }>(
+        db,
+        'SELECT id, name FROM categories WHERE name = ?',
+        [YOUPIN_CS2_CATEGORY_NAME]
+      );
+      if (!category) {
+        await dbRun(
+          db,
+          'INSERT INTO categories (name, created_at, updated_at) VALUES (?, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)',
+          [YOUPIN_CS2_CATEGORY_NAME]
+        );
+        category = await dbGet<{ id: number; name: string }>(
+          db,
+          'SELECT id, name FROM categories WHERE name = ?',
+          [YOUPIN_CS2_CATEGORY_NAME]
+        );
+      }
+      if (!category) throw new Error('Failed to ensure CS2饰品 category');
+
+      await dbRun(
+        db,
+        "UPDATE categories SET tracking_mode = 'active', is_archived = 0, archived_at = NULL, updated_at = CURRENT_TIMESTAMP WHERE id = ?",
+        [category.id]
+      );
+
+      const objectCache = new Map<string, { id: number; name: string }>();
+      const ensureObject = async (objectName: string) => {
+        const cached = objectCache.get(objectName);
+        if (cached) return cached;
+        await dbRun(
+          db,
+          'INSERT OR IGNORE INTO objects (category_id, name, created_at, updated_at) VALUES (?, ?, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)',
+          [category.id, objectName]
+        );
+        const object = await dbGet<{ id: number; name: string }>(
+          db,
+          'SELECT id, name FROM objects WHERE category_id = ? AND name = ?',
+          [category.id, objectName]
+        );
+        if (!object) throw new Error(`Failed to ensure object ${objectName}`);
+        await dbRun(
+          db,
+          'UPDATE objects SET is_archived = 0, archived_at = NULL, updated_at = CURRENT_TIMESTAMP WHERE id = ?',
+          [object.id]
+        );
+        objectCache.set(objectName, object);
+        return object;
+      };
+
+      for (const item of YOUPIN_CS2_CATALOG) {
+        const object = await ensureObject(item.objectName);
+        await dbRun(
+          db,
+          'INSERT OR IGNORE INTO variants (object_id, name, created_at, updated_at) VALUES (?, ?, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)',
+          [object.id, item.variantName]
+        );
+        const variant = await dbGet<{ id: number; name: string }>(
+          db,
+          'SELECT id, name FROM variants WHERE object_id = ? AND name = ?',
+          [object.id, item.variantName]
+        );
+        if (!variant) throw new Error(`Failed to ensure variant ${item.objectName}/${item.variantName}`);
+        await dbRun(
+          db,
+          'UPDATE variants SET is_archived = 0, archived_at = NULL, updated_at = CURRENT_TIMESTAMP WHERE id = ?',
+          [variant.id]
+        );
+
+        if (!(await migrationTableExists(db, 'source_mappings'))) continue;
+        const mappingNote = `悠悠有品 ${item.marketHashName}。只接该磨损档流通款，不接 StatTrak、纪念版和贴纸唯一件。`;
+        const externalMeta = JSON.stringify({
+          game_id: 730,
+          kind: item.kind,
+          market_hash_name: item.marketHashName,
+          query: item.marketHashName
+        });
+        await dbRun(
+          db,
+          `INSERT OR IGNORE INTO source_mappings
+             (source_key, source_name, external_key, external_name, external_meta_json,
+              category_id, object_id, variant_id, category_name, object_name, variant_name,
+              status, note)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          [
+            YOUPIN_CS2_SOURCE_KEY,
+            YOUPIN_CS2_SOURCE_NAME,
+            item.marketHashName,
+            item.marketHashName,
+            externalMeta,
+            category.id,
+            object.id,
+            variant.id,
+            category.name,
+            object.name,
+            variant.name,
+            'enabled',
+            mappingNote
+          ]
+        );
+        await dbRun(
+          db,
+          `UPDATE source_mappings
+           SET source_name = ?,
+               external_name = ?,
+               external_meta_json = ?,
+               category_id = ?,
+               object_id = ?,
+               variant_id = ?,
+               category_name = ?,
+               object_name = ?,
+               variant_name = ?,
+               status = CASE WHEN status = 'disabled' THEN status ELSE 'enabled' END,
+               note = CASE WHEN status = 'disabled' THEN note ELSE ? END,
+               updated_at = CURRENT_TIMESTAMP
+           WHERE source_key = ? AND external_key = ?`,
+          [
+            YOUPIN_CS2_SOURCE_NAME,
+            item.marketHashName,
+            externalMeta,
+            category.id,
+            object.id,
+            variant.id,
+            category.name,
+            object.name,
+            variant.name,
+            mappingNote,
+            YOUPIN_CS2_SOURCE_KEY,
+            item.marketHashName
+          ]
+        );
+      }
+
+      if (!(await migrationTableExists(db, 'task_center_tasks'))) return;
+      const message = '每天 19:20 按启用映射抓悠悠有品在售底价和求购，只写流通款，不接贴纸唯一件。需要 YOUPIN_TOKEN。';
+      const configJson = '{"task_timeout_minutes":15}';
+      await dbRun(
+        db,
+        `INSERT OR IGNORE INTO task_center_tasks
+           (task_key, name, domain, workspace, task_type, enabled, schedule_time, schedule_days, priority, config_json, last_status, last_message)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        [
+          YOUPIN_CS2_TASK_KEY,
+          '悠悠 CS2 流通款日更',
+          'price',
+          'business',
+          YOUPIN_CS2_TASK_KEY,
+          1,
+          '19:20',
+          'every_day',
+          37,
+          configJson,
+          'pending',
+          message
+        ]
+      );
+      await dbRun(
+        db,
+        `UPDATE task_center_tasks
+         SET name = ?,
+             task_type = ?,
+             domain = ?,
+             workspace = ?,
+             enabled = 1,
+             schedule_time = CASE WHEN schedule_time IS NULL OR schedule_time = '' THEN ? ELSE schedule_time END,
+             schedule_days = ?,
+             priority = ?,
+             config_json = CASE WHEN config_json IS NULL OR config_json = '' OR config_json = '{}' THEN ? ELSE config_json END,
+             last_message = ?,
+             updated_at = CURRENT_TIMESTAMP
+         WHERE task_key = ?`,
+        [
+          '悠悠 CS2 流通款日更',
+          YOUPIN_CS2_TASK_KEY,
+          'price',
+          'business',
+          '19:20',
+          'every_day',
+          37,
+          configJson,
+          message,
+          YOUPIN_CS2_TASK_KEY
         ]
       );
     }

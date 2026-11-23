@@ -218,7 +218,8 @@ const TASK_SOURCE_MAPPINGS: Record<string, { source_key: string; source_name: st
   longchao_price_update: { source_key: "airmb_longchao_presale", source_name: "爱藏龙钞" },
   jianbao_price_update: { source_key: "jianbao_market", source_name: "见宝商城" },
   xiaoge_phone_price_update: { source_key: "xiaoge_phone", source_name: "小鸽手机回收" },
-  daxiang_yuejiu_price_update: { source_key: "daxiang_yuejiu", source_name: "大象悦酒" }
+  daxiang_yuejiu_price_update: { source_key: "daxiang_yuejiu", source_name: "大象悦酒" },
+  youpin_cs2_price_update: { source_key: "youpin_cs2", source_name: "悠悠有品" }
 };
 
 const tableExists = async (db: any, tableName: string) => {
