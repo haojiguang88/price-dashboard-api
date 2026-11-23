@@ -39,6 +39,7 @@ test("task child env keeps allowlisted keys and drops secrets outside the list",
   const env = buildTaskChildEnv({
     PATH: "/usr/bin",
     BUSINESS_DB_PATH: "/tmp/business.db",
+    QIANGDAO_GOCLIENT_DIR: "/tmp/qiandao-goclient",
     AIRMB_COOKIE: "cookie-value",
     BJHQ_TOKEN: "Bearer token-value",
     BJHQ_USER_ID: "179383763469027594",
@@ -49,6 +50,7 @@ test("task child env keeps allowlisted keys and drops secrets outside the list",
 
   assert.equal(env.PATH, "/usr/bin");
   assert.equal(env.BUSINESS_DB_PATH, "/tmp/business.db");
+  assert.equal(env.QIANGDAO_GOCLIENT_DIR, "/tmp/qiandao-goclient");
   assert.equal(env.AIRMB_COOKIE, "cookie-value");
   assert.equal(env.BJHQ_TOKEN, "Bearer token-value");
   assert.equal(env.BJHQ_USER_ID, "179383763469027594");

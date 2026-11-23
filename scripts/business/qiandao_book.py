@@ -486,26 +486,83 @@ def detect_sweep(
     return 0
 
 
+def _book_has_bid(book):
+    return (
+        book.get("bid_qty_total") is not None
+        or book.get("bid_price_top") is not None
+        or bool(book.get("bid_orders"))
+    )
+
+
+def _book_has_ask(book):
+    return (
+        book.get("ask_qty_total") is not None
+        or bool(book.get("ask_orders"))
+        or bool(book.get("flash"))
+    )
+
+
+def _load_snapshot_row(conn, record, date_text):
+    return conn.execute(
+        """
+        SELECT id, flash_min_price, flash_selling_qty, ask_qty, bid_qty, bid_price,
+               display_price, price_kind, avg_deal_price
+        FROM market_book_snapshots
+        WHERE source_key = ? AND category = ? AND object_name = ?
+          AND COALESCE(variant, '') = ? AND date = ?
+        """,
+        (
+            SOURCE_KEY,
+            record["category"],
+            record["object"],
+            str(record.get("variant") or ""),
+            date_text,
+        ),
+    ).fetchone()
+
+
+def merge_existing_book(conn, record, book):
+    """Keep bid/flash from an App snapshot when a later HTML scrape omitted them."""
+    existing = _load_snapshot_row(conn, record, record["price_date"])
+    replace_bid = _book_has_bid(book)
+    replace_ask = _book_has_ask(book)
+    merged = dict(book)
+    if existing is None:
+        return merged, replace_bid, replace_ask
+    _snapshot_id, flash_min, flash_qty, _ask_qty, bid_qty, bid_price, _display, _kind, avg_deal = existing
+    if not replace_bid:
+        if merged.get("bid_qty_total") is None and bid_qty is not None:
+            merged["bid_qty_total"] = bid_qty
+        if merged.get("bid_price_top") is None and bid_price is not None:
+            merged["bid_price_top"] = bid_price
+    if not (merged.get("flash") or {}):
+        if flash_min is not None or flash_qty is not None:
+            merged["flash"] = {"min_price": flash_min, "selling_qty": flash_qty}
+    if merged.get("avg_deal_price") is None and avg_deal is not None:
+        merged["avg_deal_price"] = avg_deal
+    return merged, replace_bid, replace_ask
+
+
 def upsert_market_book(db_path, record, book, dry_run=False):
-    chosen = choose_display_price(book)
     date_text = record["price_date"]
     variant = str(record.get("variant") or "")
     captured_at = shanghai_now_iso()
     trades = list(book.get("trades") or [])
-    payload = {
-        **chosen,
-        "sweep_hint": 0,
-        "trade_count": len(trades),
-        "captured_at": captured_at,
-    }
-    if dry_run:
-        return payload
-
     sweep_hint = 0
     stored_trades = []
     conn = sqlite3.connect(db_path)
     try:
         conn.execute("PRAGMA foreign_keys = ON")
+        merged, replace_bid, replace_ask = merge_existing_book(conn, record, book)
+        chosen = choose_display_price(merged)
+        payload = {
+            **chosen,
+            "sweep_hint": 0,
+            "trade_count": len(trades),
+            "captured_at": captured_at,
+        }
+        if dry_run:
+            return payload
         conn.execute(
             """
             INSERT INTO market_book_snapshots
@@ -554,8 +611,16 @@ def upsert_market_book(db_path, record, book, dry_run=False):
             (SOURCE_KEY, record["category"], record["object"], variant, date_text),
         ).fetchone()
         snapshot_id = snapshot[0]
-        conn.execute("DELETE FROM market_book_levels WHERE snapshot_id = ?", (snapshot_id,))
-        for side, levels in (("ask", chosen["ask_levels"]), ("bid", chosen["bid_levels"])):
+        for side, levels, replace in (
+            ("ask", chosen["ask_levels"], replace_ask),
+            ("bid", chosen["bid_levels"], replace_bid),
+        ):
+            if not replace:
+                continue
+            conn.execute(
+                "DELETE FROM market_book_levels WHERE snapshot_id = ? AND side = ?",
+                (snapshot_id, side),
+            )
             for level in levels:
                 conn.execute(
                     """

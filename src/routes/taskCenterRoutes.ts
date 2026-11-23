@@ -649,6 +649,28 @@ async function runPopMartPriceUpdate(config: any, timeoutMs: number, taskName: s
   };
 }
 
+async function runQiandaoGoclientDaily(config: any, timeoutMs: number, taskName: string): Promise<BusinessTaskRunResult> {
+  const args = ['--db', getDatabasePath()];
+  if (config.goclient_dir) args.push('--goclient-dir', String(config.goclient_dir));
+  if (config.date) args.push('--date', String(config.date));
+  if (config.skip_fetch) args.push('--skip-fetch');
+  if (config.dry_run) args.push('--dry-run');
+  args.push('--timeout-sec', String(Math.max(60, Math.floor(timeoutMs / 1000) - 30)));
+  const parsed = await runPythonJsonScript(
+    config,
+    'qiandao/run_goclient_daily.py',
+    args,
+    '千岛求购日更失败',
+    timeoutMs,
+    taskName
+  );
+  return {
+    message: parsed.message || '千岛求购日更完成',
+    data: parsed,
+    status: getTaskCompletionStatus(parsed)
+  };
+}
+
 async function runBjhqCheckin(config: any, timeoutMs: number, taskName: string): Promise<BusinessTaskRunResult> {
   const parsed = await runPythonJsonScript(
     config,
@@ -818,6 +840,9 @@ async function runBusinessTask(task: TaskRow, config: any, timeoutMs: number): P
   }
   if (task.task_type === 'popmart_price_update' || task.task_key === 'popmart_price_update') {
     return runPopMartPriceUpdate(config, timeoutMs, taskName);
+  }
+  if (task.task_type === 'qiandao_goclient_daily' || task.task_key === 'qiandao_goclient_daily') {
+    return runQiandaoGoclientDaily(config, timeoutMs, taskName);
   }
   if (task.task_type === 'bjhq_daily_checkin' || task.task_key === 'bjhq_daily_checkin') {
     return runBjhqCheckin(config, timeoutMs, taskName);

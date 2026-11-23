@@ -242,6 +242,61 @@ print("ok")
   }
 });
 
+test("keeps App bid when a later HTML scrape omits buy orders", async () => {
+  const directory = await mkdtemp(path.join(os.tmpdir(), "qiandao-keep-bid-"));
+  const filename = path.join(directory, "business.db");
+  const manager = new DatabaseManager({
+    filename,
+    allowCreate: true,
+    initialize: initializeBusinessBaseSchema
+  });
+  try {
+    await manager.getDb();
+    await runMigrations(filename);
+    const upsert = spawnSync(pythonBin, ["-c", `
+from qiandao_book import upsert_market_book
+record = {"category": "泡泡玛特", "object": "小甜心", "variant": "", "price_date": "2026-11-23"}
+upsert_market_book(${JSON.stringify(filename)}, record, {
+  "bid_qty_total": 99,
+  "bid_price_top": 103,
+  "bid_orders": [{"price": 103, "qty": 50}, {"price": 102, "qty": 49}],
+  "ask_qty_total": 20,
+  "flash": {"min_price": 110, "selling_qty": 20},
+})
+html_only = upsert_market_book(${JSON.stringify(filename)}, record, {
+  "flash": {"min_price": 111, "selling_qty": 18},
+})
+assert html_only["bid_qty"] == 99
+assert html_only["bid_price"] == 103
+assert html_only["price_kind"] == "bid"
+assert html_only["flash_min_price"] == 111
+assert html_only["flash_selling_qty"] == 18
+print("ok")
+`], { cwd: bookScriptDir, encoding: "utf8" });
+    assert.equal(upsert.status, 0, upsert.stderr || upsert.stdout);
+    const db = await manager.getDb();
+    const snapshot = await db.get(
+      `SELECT bid_qty, bid_price, flash_min_price, flash_selling_qty, price_kind
+       FROM market_book_snapshots
+       WHERE object_name = '小甜心' AND date = '2026-11-23'`
+    );
+    assert.equal(snapshot.bid_qty, 99);
+    assert.equal(snapshot.bid_price, 103);
+    assert.equal(snapshot.flash_min_price, 111);
+    assert.equal(snapshot.flash_selling_qty, 18);
+    assert.equal(snapshot.price_kind, "bid");
+    const bidLevels = await db.get<{ count: number }>(
+      `SELECT COUNT(*) AS count FROM market_book_levels
+       WHERE snapshot_id = (SELECT id FROM market_book_snapshots WHERE object_name = '小甜心')
+         AND side = 'bid'`
+    );
+    assert.equal(bidLevels?.count, 2);
+  } finally {
+    await manager.close();
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
 test("ranks Qiandao 30-day volume by qty and compares the previous window", async () => {
   const directory = await mkdtemp(path.join(os.tmpdir(), "qiandao-volume-rank-"));
   const filename = path.join(directory, "business.db");

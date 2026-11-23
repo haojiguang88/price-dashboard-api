@@ -16012,6 +16012,64 @@ ${marker}：大网红本人亲自上阵、加价卖货。币圈一批大佬反�
         ]
       );
     }
+  },
+  {
+    id: '20261123_001_qiandao_goclient_daily',
+    name: 'Seed Qiandao goclient daily task for bid book and 365-day curve fill',
+    run: async (db: any) => {
+      if (!(await migrationTableExists(db, 'task_center_tasks'))) return;
+
+      const message = '每天 18:50 按启用映射抓千岛求购/在售和365天线，只补缺口，不覆盖已有价格。新加启用映射的品下次会自动铺齐。';
+      const configJson = '{"task_timeout_minutes":45}';
+      await dbRun(
+        db,
+        `INSERT OR IGNORE INTO task_center_tasks
+           (task_key, name, domain, workspace, task_type, enabled, schedule_time, schedule_days, priority, config_json, last_status, last_message)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        [
+          'qiandao_goclient_daily',
+          '千岛求购与历史曲线日更',
+          'price',
+          'business',
+          'qiandao_goclient_daily',
+          1,
+          '18:50',
+          'every_day',
+          36,
+          configJson,
+          'pending',
+          message
+        ]
+      );
+      await dbRun(
+        db,
+        `UPDATE task_center_tasks
+         SET name = ?,
+             task_type = ?,
+             domain = ?,
+             workspace = ?,
+             enabled = 1,
+             schedule_time = CASE WHEN schedule_time IS NULL OR schedule_time = '' THEN ? ELSE schedule_time END,
+             schedule_days = ?,
+             priority = ?,
+             config_json = CASE WHEN config_json IS NULL OR config_json = '' OR config_json = '{}' THEN ? ELSE config_json END,
+             last_message = ?,
+             updated_at = CURRENT_TIMESTAMP
+         WHERE task_key = ?`,
+        [
+          '千岛求购与历史曲线日更',
+          'qiandao_goclient_daily',
+          'price',
+          'business',
+          '18:50',
+          'every_day',
+          36,
+          configJson,
+          message,
+          'qiandao_goclient_daily'
+        ]
+      );
+    }
   }
 ];
 

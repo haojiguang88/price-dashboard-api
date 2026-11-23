@@ -259,8 +259,12 @@ def import_spu(db_path, date_text, spu_dir, mapping, dry_run):
     curve_inserted, curve_skipped = insert_curve_trades(
         db_path, record, spu_id, curve["rows"], dry_run
     )
+    price_rows = list(curve["rows"])
+    today_price = book_summary.get("flash_min_price") or book_summary.get("bid_price")
+    if today_price is not None and not any(item["date"] == date_text for item in price_rows):
+        price_rows.append({"date": date_text, "price": today_price})
     price_inserted, price_skipped = backfill_missing_prices(
-        db_path, record, curve["rows"], dry_run
+        db_path, record, price_rows, dry_run
     )
     return {
         "spu_id": spu_id,
