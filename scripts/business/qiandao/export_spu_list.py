@@ -15,6 +15,7 @@ ROOT = Path(__file__).resolve().parents[3]
 HERE = Path(__file__).resolve().parent
 DEFAULT_DB = os.environ.get("BUSINESS_DB_PATH") or str(ROOT / "data" / "price_dashboard_business_dev.db")
 HANDOFF_SNIPPET = Path.home() / "wxapkg-analysis" / "qiandao" / "scripts" / "console-fetch-snippet.js"
+GOCLIENT_LIST = Path.home() / "qiandao-app" / "goclient" / "spu_list.txt"
 
 
 def load_spus(db_path):
@@ -66,6 +67,20 @@ def main():
             shutil.copyfile(snippet_path, HANDOFF_SNIPPET)
         except OSError as error:
             print(f"handoff copy skipped: {error}")
+    if GOCLIENT_LIST.parent.exists():
+        lines = ["# 千岛每日采集清单，格式: spuId 备注名", "# 由生意系统 source_mappings 生成"]
+        seen = set()
+        for item in spus:
+            spu_id = item["spu_id"]
+            if spu_id in seen:
+                continue
+            seen.add(spu_id)
+            label = " / ".join(
+                part for part in (item["category"], item["object_name"], item["variant_name"] or item["external_name"]) if part
+            )
+            lines.append(f"{spu_id} {label}")
+        GOCLIENT_LIST.write_text("\n".join(lines) + "\n", encoding="utf-8")
+        print(f"goclient_list={GOCLIENT_LIST} count={len(seen)}")
     print(f"spus={len(spus)} list={list_path} snippet={snippet_path}")
 
 

@@ -18,6 +18,72 @@ import {
 const pythonBin = path.join(__dirname, "..", ".venv", "bin", "python");
 const bookScriptDir = path.join(__dirname, "..", "scripts", "business");
 
+test("parses Qiandao App BUY/SELL summary and 365-day volume curve", () => {
+  const result = spawnSync(pythonBin, ["-c", `
+from qiandao_book import book_from_stock_summaries, choose_display_price, parse_price_line, parse_stock_order_summary
+buy = {
+  "code": "0",
+  "data": {
+    "summery": {
+      "stockOrders": [
+        {"id": "b1", "price": 244, "amount": "1", "userId": "u1"},
+        {"id": "b2", "price": 240, "amount": "4", "userId": "u2"},
+        {"id": "b3", "price": 230, "amount": "1", "userId": "u3"}
+      ],
+      "totalAmount": "16",
+      "price": 244
+    },
+    "totalCount": "9",
+    "hasMore": False
+  }
+}
+sell = {
+  "code": "0",
+  "data": {
+    "summery": {
+      "stockOrders": [
+        {"id": "s1", "price": 250, "amount": "1", "userId": "s1"},
+        {"id": "s2", "price": 251, "amount": "1", "userId": "s2"}
+      ],
+      "totalAmount": "338",
+      "price": 250
+    },
+    "totalCount": "276",
+    "hasMore": True
+  }
+}
+parsed_buy = parse_stock_order_summary(buy, "bid")
+assert parsed_buy["total_qty"] == 16
+assert parsed_buy["top_price"] == 244
+assert len(parsed_buy["orders"]) == 3
+book = book_from_stock_summaries(buy, sell)
+book["flash"] = {"min_price": 252, "selling_qty": 400}
+chosen = choose_display_price(book)
+assert chosen["bid_price"] == 244
+assert chosen["bid_qty"] == 16
+assert chosen["ask_qty"] == 400
+assert chosen["flash_selling_qty"] == 400
+assert chosen["price_kind"] == "bid"
+assert chosen["display_price"] == 244
+curve = parse_price_line({
+  "data": {
+    "prices": [
+      {"bucketStr": "2026-10-04", "price": 317.9, "tradingVolume": 0},
+      {"bucketStr": "2026-10-05", "price": 347.4, "tradingVolume": 151},
+      {"bucketStr": "2026-11-22", "price": 246.3, "tradingVolume": 45}
+    ],
+    "spuInfo": {"id": "915985249635145047", "name": "毛球"}
+  }
+})
+assert curve["name"] == "毛球"
+assert [row["date"] for row in curve["rows"]] == ["2026-10-05", "2026-11-22"]
+assert curve["rows"][0]["qty"] == 151
+print("ok")
+`], { cwd: bookScriptDir, encoding: "utf8" });
+  assert.equal(result.status, 0, result.stderr || result.stdout);
+  assert.match(String(result.stdout), /ok/);
+});
+
 test("parses Qiandao flash/ask/bid book and prefers bid as display price", () => {
   const result = spawnSync(pythonBin, ["-c", `
 from qiandao_book import choose_display_price, detect_sweep, parse_revived_book, parse_spu_html

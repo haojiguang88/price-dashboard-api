@@ -324,15 +324,100 @@ def aggregate_levels(orders):
     ]
 
 
+def parse_stock_order_summary(payload, side):
+    """Parse App 收购/在售 POST JSON. side is 'bid' (BUY) or 'ask' (SELL)."""
+    if side not in ("bid", "ask"):
+        raise ValueError(f"unsupported stock-order side: {side}")
+    data = payload.get("data") if isinstance(payload, dict) else None
+    if not isinstance(data, dict):
+        data = {}
+    summary = data.get("summery") if isinstance(data.get("summery"), dict) else {}
+    orders = []
+    seen = set()
+    for item in summary.get("stockOrders") or []:
+        if not isinstance(item, dict):
+            continue
+        price = _as_number(item.get("price"))
+        qty = _as_int(item.get("amount") or item.get("qty") or item.get("quantity"))
+        if price is None or qty is None or qty <= 0:
+            continue
+        external_id = str(item.get("id") or "").strip()
+        owner_id = str(item.get("userId") or item.get("ownerId") or "").strip() or None
+        key = external_id or (price, qty, owner_id)
+        if key in seen:
+            continue
+        seen.add(key)
+        orders.append({
+            "external_id": external_id,
+            "price": price,
+            "qty": qty,
+            "owner_id": owner_id,
+            "created_at": None,
+        })
+    return {
+        "side": side,
+        "orders": orders,
+        "total_qty": _as_int(summary.get("totalAmount")),
+        "top_price": _as_number(summary.get("price")),
+        "order_count": _as_int(data.get("totalCount")),
+        "has_more": bool(data.get("hasMore")),
+    }
+
+
+def book_from_stock_summaries(buy_payload=None, sell_payload=None):
+    book = empty_book()
+    if buy_payload is not None:
+        buy = parse_stock_order_summary(buy_payload, "bid")
+        book["bid_orders"] = buy["orders"]
+        book["bid_qty_total"] = buy["total_qty"]
+        book["bid_price_top"] = buy["top_price"]
+    if sell_payload is not None:
+        sell = parse_stock_order_summary(sell_payload, "ask")
+        book["ask_orders"] = sell["orders"]
+        book["ask_qty_total"] = sell["total_qty"]
+        book["ask_price_floor"] = sell["top_price"]
+    return book
+
+
+def parse_price_line(payload):
+    data = payload.get("data") if isinstance(payload, dict) else None
+    if not isinstance(data, dict):
+        data = {}
+    info = data.get("spuInfo") if isinstance(data.get("spuInfo"), dict) else {}
+    rows = []
+    for item in data.get("prices") or []:
+        if not isinstance(item, dict):
+            continue
+        day = str(item.get("bucketStr") or "")[:10]
+        price = _as_number(item.get("price"))
+        qty = _as_int(item.get("tradingVolume"))
+        if not day or price is None or qty is None or qty <= 0:
+            continue
+        rows.append({"date": day, "price": price, "qty": qty})
+    return {
+        "spu_id": str(info.get("id") or "").strip(),
+        "name": str(info.get("name") or "").strip(),
+        "rows": rows,
+    }
+
+
 def choose_display_price(book):
     bid_levels = aggregate_levels(book.get("bid_orders") or [])
-    bid_price = max((level["price"] for level in bid_levels), default=None)
-    bid_qty = sum(level["qty"] for level in bid_levels) if bid_levels else None
+    bid_price = _as_number(book.get("bid_price_top"))
+    if bid_price is None:
+        bid_price = max((level["price"] for level in bid_levels), default=None)
+    bid_qty = _as_int(book.get("bid_qty_total"))
+    if bid_qty is None:
+        bid_qty = sum(level["qty"] for level in bid_levels) if bid_levels else None
     flash = book.get("flash") or {}
     flash_min = _as_number(flash.get("min_price"))
     flash_qty = _as_int(flash.get("selling_qty"))
     ask_levels = aggregate_levels(book.get("ask_orders") or [])
-    ask_qty = flash_qty if flash_qty is not None else (sum(level["qty"] for level in ask_levels) or None)
+    ask_qty = flash_qty
+    if ask_qty is None:
+        ask_qty = _as_int(book.get("ask_qty_total"))
+    if ask_qty is None:
+        ask_qty = sum(level["qty"] for level in ask_levels) or None
     avg_deal = _as_number(book.get("avg_deal_price"))
 
     if bid_price is not None:
