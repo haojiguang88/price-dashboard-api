@@ -16270,6 +16270,20 @@ ${marker}：大网红本人亲自上阵、加价卖货。币圈一批大佬反�
         ]
       );
     }
+  },
+  {
+    id: '20261127_001_rejected_opportunity_risk_check_link',
+    name: 'Link rejected opportunities to risk check records one-to-one',
+    run: async (db: any) => {
+      if (!(await migrationTableExists(db, 'rejected_opportunities'))) return;
+      await ensureMigrationColumn(db, 'rejected_opportunities', 'risk_check_record_id', 'INTEGER');
+      await dbExec(
+        db,
+        `CREATE UNIQUE INDEX IF NOT EXISTS idx_rejected_opportunities_risk_check_record_id
+         ON rejected_opportunities(risk_check_record_id)
+         WHERE risk_check_record_id IS NOT NULL AND COALESCE(is_deleted, 0) = 0`
+      );
+    }
   }
 ];
 
