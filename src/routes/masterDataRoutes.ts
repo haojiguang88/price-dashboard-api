@@ -489,6 +489,10 @@ router.get("/objects", async (req, res) => {
       SELECT o.id, o.category_id, o.name, c.name AS category_name,
         COALESCE(o.is_archived, 0) AS is_archived, o.archived_at,
         COALESCE(c.is_archived, 0) AS category_is_archived,
+        (
+          SELECT MAX(pr.date) FROM price_records pr
+          WHERE pr.category = c.name AND pr.object_name = o.name
+        ) AS last_price_date,
         o.created_at, o.updated_at
       FROM objects o
       JOIN categories c ON o.category_id = c.id
@@ -684,6 +688,12 @@ router.get("/variants", async (req, res) => {
         COALESCE(v.is_archived, 0) AS is_archived, v.archived_at,
         COALESCE(o.is_archived, 0) AS object_is_archived,
         COALESCE(c.is_archived, 0) AS category_is_archived,
+        (
+          SELECT MAX(pr.date) FROM price_records pr
+          WHERE pr.category = c.name
+            AND pr.object_name = o.name
+            AND COALESCE(pr.variant, '') = v.name
+        ) AS last_price_date,
         v.created_at, v.updated_at
       FROM variants v
       JOIN objects o ON v.object_id = o.id

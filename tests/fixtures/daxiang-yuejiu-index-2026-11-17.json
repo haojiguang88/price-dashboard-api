@@ -1,0 +1,34 @@
+{
+  "code": 200,
+  "message": "成功",
+  "data": {
+    "snapshotList": [
+      {
+        "id": "1107",
+        "snapshot_time_name": "2026-11-18 14:43:14"
+      },
+      {
+        "id": "1106",
+        "snapshot_time_name": "2026-11-17 15:13:50"
+      }
+    ],
+    "categoryList": [
+      {
+        "id": 15,
+        "category_name": "茅台",
+        "productList": [
+          {
+            "id": 252,
+            "product_name": "蛇年茅台原件",
+            "product_price": "2000.00"
+          },
+          {
+            "id": 181,
+            "product_name": "公斤茅台单瓶",
+            "product_price": "1.00"
+          }
+        ]
+      }
+    ]
+  }
+}

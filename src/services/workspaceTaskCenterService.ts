@@ -62,7 +62,7 @@ const compactTaskRunRows = (runs: any[]) => runs.map((run) => {
   const originalResultJson = typeof run.result_json === "string" ? run.result_json : null;
   return {
     ...run,
-    message: run.status === "error" ? run.message : null,
+    message: run.status === "error" || run.status === "skipped" ? run.message : null,
     result_json: compactTaskRunResultJson(originalResultJson),
     result_json_size: originalResultJson?.length || 0
   };
@@ -127,7 +127,7 @@ export const getTaskCenterSnapshot = async (workspaceInput: unknown, compactInpu
   const snapshotTasks = compactRuns
     ? tasks.map((task: any) => ({
       ...task,
-      last_message: task.last_status === "error" ? task.last_message : null
+      last_message: task.last_status === "error" || task.last_status === "skipped" ? task.last_message : null
     }))
     : tasks;
   return { tasks: snapshotTasks, runs: compactRuns ? compactTaskRunRows(runs) : runs };
@@ -214,11 +214,129 @@ const TASK_SOURCE_MAPPINGS: Record<string, { source_key: string; source_name: st
   iphone_price_update: { source_key: "cshrich_iphone_backup", source_name: "长盛鸿苹果备用报价" },
   video_game_machine_price_update: { source_key: "dongxu_game_console", source_name: "东旭游戏机档口" },
   popmart_price_update: { source_key: "qiandao_popmart", source_name: "千岛泡泡玛特" },
+  qiandao_goclient_daily: { source_key: "qiandao_popmart", source_name: "千岛泡泡玛特" },
   longyinbi_price_update: { source_key: "airmb_longyinbi_presale", source_name: "爱藏龙银币" },
   longchao_price_update: { source_key: "airmb_longchao_presale", source_name: "爱藏龙钞" },
   jianbao_price_update: { source_key: "jianbao_market", source_name: "见宝商城" },
   xiaoge_phone_price_update: { source_key: "xiaoge_phone", source_name: "小鸽手机回收" },
-  daxiang_yuejiu_price_update: { source_key: "daxiang_yuejiu", source_name: "大象悦酒" }
+  daxiang_yuejiu_price_update: { source_key: "daxiang_yuejiu", source_name: "大象悦酒" },
+  youpin_cs2_price_update: { source_key: "youpin_cs2", source_name: "悠悠有品" }
+};
+
+export type YoupinAuthStatusValue = "ok" | "expiring_soon" | "expired" | "missing";
+
+export interface YoupinAuthStatus {
+  provider: "悠悠有品";
+  configured: boolean;
+  expires_at: string | null;
+  remaining_hours: number | null;
+  status: YoupinAuthStatusValue;
+}
+
+const YOUPIN_TOKEN_EXPIRING_HOURS = 72;
+
+const hasExplicitCount = (value: unknown) => value !== undefined && value !== null && value !== "";
+
+const decodeJwtPayload = (token: string): Record<string, unknown> | null => {
+  const parts = token.split(".");
+  if (parts.length < 2 || !parts[1]) return null;
+  try {
+    const normalized = parts[1].replace(/-/g, "+").replace(/_/g, "/");
+    const padded = normalized + "=".repeat((4 - (normalized.length % 4)) % 4);
+    const json = Buffer.from(padded, "base64").toString("utf8");
+    const parsed = JSON.parse(json);
+    return parsed && typeof parsed === "object" && !Array.isArray(parsed)
+      ? parsed as Record<string, unknown>
+      : null;
+  } catch {
+    return null;
+  }
+};
+
+export const parseYoupinTokenAuthStatus = (
+  token: string | undefined | null,
+  now = new Date()
+): YoupinAuthStatus => {
+  const trimmed = String(token || "").trim();
+  if (!trimmed) {
+    return {
+      provider: "悠悠有品",
+      configured: false,
+      expires_at: null,
+      remaining_hours: null,
+      status: "missing"
+    };
+  }
+
+  const payload = decodeJwtPayload(trimmed);
+  const expSeconds = Number(payload?.exp);
+  if (!Number.isFinite(expSeconds) || expSeconds <= 0) {
+    return {
+      provider: "悠悠有品",
+      configured: true,
+      expires_at: null,
+      remaining_hours: null,
+      status: "missing"
+    };
+  }
+
+  const expiresAt = new Date(expSeconds * 1000);
+  const remainingHours = (expiresAt.getTime() - now.getTime()) / (1000 * 60 * 60);
+  const roundedHours = Math.round(remainingHours * 10) / 10;
+  let status: YoupinAuthStatusValue = "ok";
+  if (roundedHours <= 0) status = "expired";
+  else if (roundedHours <= YOUPIN_TOKEN_EXPIRING_HOURS) status = "expiring_soon";
+
+  return {
+    provider: "悠悠有品",
+    configured: true,
+    expires_at: expiresAt.toISOString(),
+    remaining_hours: roundedHours,
+    status
+  };
+};
+
+export const youpinAuthReason = (auth: YoupinAuthStatus) => {
+  if (auth.status === "missing") {
+    return auth.configured
+      ? "悠悠 Token 已配置但无法读取过期时间，请重新登录更新"
+      : "未配置悠悠 Token，CS2 采集无法登录";
+  }
+  if (auth.status === "expired") {
+    return `悠悠 Token 已过期（${auth.expires_at}），请重新登录更新`;
+  }
+  if (auth.status === "expiring_soon") {
+    return `悠悠 Token 剩余 ${auth.remaining_hours} 小时，将于 ${auth.expires_at} 过期`;
+  }
+  return `悠悠 Token 剩余 ${auth.remaining_hours} 小时，过期时间 ${auth.expires_at}`;
+};
+
+export const elevateHealthWithYoupinAuth = (
+  health: { status: string; severity: string; reason: string },
+  auth: YoupinAuthStatus
+) => {
+  if (auth.status === "ok") return health;
+
+  const tokenReason = youpinAuthReason(auth);
+  if (auth.status === "expired") {
+    return {
+      status: health.severity === "critical" ? health.status : "auth_expired",
+      severity: "critical",
+      reason: health.severity === "critical" ? `${tokenReason}；${health.reason}` : tokenReason
+    };
+  }
+
+  if (health.severity === "critical") {
+    return { ...health, reason: `${tokenReason}；${health.reason}` };
+  }
+
+  return {
+    status: auth.status === "missing" ? "auth_missing" : "auth_expiring",
+    severity: "warning",
+    reason: health.severity === "ok" || health.severity === "info"
+      ? tokenReason
+      : `${tokenReason}；${health.reason}`
+  };
 };
 
 const tableExists = async (db: any, tableName: string) => {
@@ -335,15 +453,45 @@ export const TASK_DATA_STATUSES: readonly TaskDataStatus[] = [
 
 const summarizeDirectTaskRunPayload = (payload: any): Omit<TaskRunDataSummary, "data_status"> => {
   const records = Array.isArray(payload?.records) ? payload.records : [];
-  const inserted = toNumber(payload?.inserted_count ?? payload?.insertedCount ?? payload?.inserted);
-  const updated = toNumber(payload?.updated_count ?? payload?.updatedCount ?? payload?.updated);
-  const skipped = toNumber(payload?.skipped_count ?? payload?.skippedCount ?? payload?.skipped);
-  const sourceCount = toNumber(payload?.source_count ?? payload?.sourceCount);
-  const matchedCount = toNumber(payload?.matched_count ?? payload?.matchedCount) || records.length;
+  const qiandaoSpuCount = toNumber(payload?.spu_count);
+  const qiandaoImported = toNumber(payload?.imported);
+  const qiandaoBidFilled = toNumber(payload?.bid_filled);
+  const qiandaoCurveInserted = toNumber(payload?.curve_inserted);
+  const qiandaoPriceInserted = toNumber(payload?.price_inserted);
+  const hasQiandaoLegacy = hasExplicitCount(payload?.spu_count)
+    || hasExplicitCount(payload?.imported)
+    || hasExplicitCount(payload?.bid_filled)
+    || hasExplicitCount(payload?.curve_inserted)
+    || hasExplicitCount(payload?.price_inserted);
+
+  const explicitInserted = payload?.inserted_count ?? payload?.insertedCount ?? payload?.inserted;
+  const explicitUpdated = payload?.updated_count ?? payload?.updatedCount ?? payload?.updated;
+  const explicitSkipped = payload?.skipped_count ?? payload?.skippedCount ?? payload?.skipped;
+  const explicitSource = payload?.source_count ?? payload?.sourceCount;
+  const explicitMatched = payload?.matched_count ?? payload?.matchedCount;
+
+  const inserted = hasExplicitCount(explicitInserted)
+    ? toNumber(explicitInserted)
+    : qiandaoPriceInserted + qiandaoCurveInserted;
+  const updated = hasExplicitCount(explicitUpdated)
+    ? toNumber(explicitUpdated)
+    : qiandaoBidFilled;
+  const skipped = hasExplicitCount(explicitSkipped)
+    ? toNumber(explicitSkipped)
+    : hasQiandaoLegacy
+      ? Math.max(0, qiandaoImported - qiandaoBidFilled)
+      : 0;
+  const sourceCount = hasExplicitCount(explicitSource)
+    ? toNumber(explicitSource)
+    : qiandaoSpuCount;
+  const matchedCount = hasExplicitCount(explicitMatched)
+    ? toNumber(explicitMatched)
+    : (records.length || qiandaoImported);
   const filteredCount = toNumber(payload?.filtered_count ?? payload?.filteredCount);
   const mappingGapCount = countArray(payload?.unmapped_enabled_objects)
     + countArray(payload?.missing_source_objects)
-    + countArray(payload?.skipped_symbols);
+    + countArray(payload?.skipped_symbols)
+    + (typeof payload?.unmapped_count === 'number' ? toNumber(payload.unmapped_count) : 0);
   const sourceErrorCount = countArray(payload?.source_errors)
     + countArray(payload?.failed_symbols)
     + toNumber(payload?.failed_count ?? payload?.failedCount);
@@ -544,6 +692,8 @@ export const getTaskCenterHealth = async (workspaceInput: unknown) => {
       }
       : null;
     let health = getHealthStatus(task, latestRun, lastSuccessRun, now);
+    const isYoupinCs2Task = task.task_key === "youpin_cs2_price_update" || task.task_type === "youpin_cs2_price_update";
+    const authStatus = isYoupinCs2Task ? parseYoupinTokenAuthStatus(process.env.YOUPIN_TOKEN, now) : null;
     if (
       sourceMappingSummary
       && (health.severity === "ok" || health.severity === "info")
@@ -564,6 +714,9 @@ export const getTaskCenterHealth = async (workspaceInput: unknown) => {
         severity: "warning",
         reason: `脚本近期能跑通，但距上次有效写入已 ${freshness.age_hours} 小时（阈值 ${freshness.threshold_hours} 小时）`
       };
+    }
+    if (authStatus && Number(task.enabled) === 1) {
+      health = elevateHealthWithYoupinAuth(health, authStatus);
     }
 
     return {
@@ -597,7 +750,8 @@ export const getTaskCenterHealth = async (workspaceInput: unknown) => {
       freshness,
       recent_failures: recentFailures,
       source_mapping: sourceMappingSummary,
-      data_summary: dataSummary
+      data_summary: dataSummary,
+      ...(authStatus ? { auth_status: authStatus } : {})
     };
   });
 

@@ -29,7 +29,7 @@ test("seeds Riftbound card category with anniversary gift box, official anchor a
       `SELECT id, tracking_mode, is_archived FROM categories WHERE name = '符文战场卡牌'`
     );
     assert.ok(category);
-    assert.equal(category.tracking_mode, "active");
+    assert.equal(category.tracking_mode, "observe");
     assert.equal(Number(category.is_archived), 0);
 
     const object = await db.get(

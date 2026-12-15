@@ -6,9 +6,43 @@ import test from "node:test";
 import { DatabaseManager, initializeBusinessBaseSchema } from "../src/config/database";
 import { runMigrations } from "../src/migrations";
 import {
+  buildRuleMap,
   insertAbnormalMonitorReads,
-  parseAbnormalReadKey
+  parseAbnormalReadKey,
+  resolvePriceLookback
 } from "../src/routes/abnormalMonitorRoutes";
+
+test("price lookback stays at recent days unless historical rules are enabled", () => {
+  const daily = resolvePriceLookback([
+    { rule_type: "price_change_daily", params_json: '{"threshold":10}' }
+  ]);
+  assert.equal(daily.lookback, 7);
+  assert.equal(daily.needFullHistory, false);
+
+  const period = resolvePriceLookback([
+    { rule_type: "price_change_period", params_json: '{"days":30,"threshold":20}' }
+  ]);
+  assert.equal(period.lookback, 30);
+  assert.equal(period.needFullHistory, false);
+
+  const historical = resolvePriceLookback([
+    { rule_type: "historical_new_high", params_json: "{}" }
+  ]);
+  assert.equal(historical.needFullHistory, true);
+});
+
+test("object rules outrank category and global rules of the same type", () => {
+  const rules = [
+    { id: 1, rule_type: "price_change_daily", scope_type: "global", scope_id: null, rule_code: "G" },
+    { id: 2, rule_type: "price_change_daily", scope_type: "category", scope_id: 10, rule_code: "C" },
+    { id: 3, rule_type: "price_change_daily", scope_type: "object", scope_id: 20, rule_code: "O" }
+  ] as any;
+  const mapped = buildRuleMap(rules, 10, 20);
+  assert.deepEqual(
+    mapped.price_change_daily.map((rule: { rule_code: string }) => rule.rule_code),
+    ["O", "C", "G"]
+  );
+});
 
 test("parses encoded abnormal read keys and rejects malformed values", () => {
   const parsed = parseAbnormalReadKey("object|%E5%8D%8E%E4%B8%BA|Mate%2070|%E9%BB%91%E8%89%B2|DAILY|2026-09-24");

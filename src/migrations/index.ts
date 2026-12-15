@@ -10,6 +10,16 @@ import {
   ELEPHANT_WINE_SOURCE_KEY,
   ELEPHANT_WINE_SOURCE_NAME
 } from "../constants/elephantWineCatalog";
+import {
+  YOUPIN_CS2_CATALOG,
+  YOUPIN_CS2_CATALOG_EXTERNAL_KEYS,
+  YOUPIN_CS2_CATEGORY_NAME,
+  YOUPIN_CS2_RETIRED_CATALOG,
+  YOUPIN_CS2_SOURCE_KEY,
+  YOUPIN_CS2_SOURCE_NAME,
+  YOUPIN_CS2_TASK_KEY,
+  type YoupinCs2CatalogItem
+} from "../constants/youpinCs2Catalog";
 
 // 迁移管理模块
 
@@ -14063,6 +14073,223 @@ ${marker}：大网红本人亲自上阵、加价卖货。币圈一批大佬反�
     }
   },
   {
+    id: '20261011_002_record_qiandao_flash_buy_limit_change',
+    name: 'Record Qiandao flash per-account buy-limit change from ~1% to 30, observed on 遇见的惊喜',
+    run: async (db: any) => {
+      const asOf = '2026-10-11';
+      const marker = `2026-10-11补充：千岛闪购单号限购改为30`;
+      const ruleTitle = '千岛闪购单号限购从约1%改为固定30只';
+      const categoryName = '泡泡玛特';
+      const seriesName = 'Zsiga';
+      const variantName = '遇见的惊喜';
+      const archiveName = `${seriesName} / ${variantName}`;
+
+      const appendOnce = (current: unknown, key: string, addition: string) => {
+        const text = String(current || '').trim();
+        if (text.includes(key)) return text;
+        return [text, addition].filter(Boolean).join('\n\n');
+      };
+
+      if (await migrationTableExists(db, 'rule_experiences')) {
+        const existingRule = await dbGet<{ id: number }>(
+          db,
+          'SELECT id FROM rule_experiences WHERE title = ? AND COALESCE(is_deleted, 0) = 0 LIMIT 1',
+          [ruleTitle]
+        );
+        if (!existingRule) {
+          await dbRun(
+            db,
+            `INSERT INTO rule_experiences
+              (title, type, track, source_case, core_content, summary_conclusion, note,
+               source_type, source_id, is_deleted, created_at, updated_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)`,
+            [
+              ruleTitle,
+              '盘口微观结构',
+              '泡泡玛特 / 千岛闪购',
+              `${asOf} 用户口述。遇见的惊喜有人一号扫了30只，价格瞬间被拉上。`,
+              '旧规则：千岛买娃按挂牌量约1%限购。出售500只以内，一个号最多买5只；出售600只最多买6只；出售700只最多买7只。新规则（用户2026-10-11观察）：不管出售多少只，一个号可以买30只。炒作侧少备号就能一次吃更深；拉盘更好拉，砸盘也更好砸，有利有弊。这是平台限购变更，不是供给或承接结论，也不构成买入许可。',
+              '单号可扫深度从约1%挂牌量抬到固定30只。盘口瞬时冲击变大，备号成本下降。拉砸都更容易，不作方向判断。',
+              '系统此前没有这条规则。扫货检测原先按5只一手数次估，单笔30会漏。价格跳升幅度未报，不补造。'
+            ]
+          );
+        }
+      }
+
+      if (await migrationTableExists(db, 'category_profiles')) {
+        const variantProfile = await dbGet<{
+          id: number;
+          experience_notes: string;
+          extra_json: string;
+          note: string;
+        }>(
+          db,
+          `SELECT id, experience_notes, extra_json, note
+           FROM category_profiles
+           WHERE category_name = ?
+             AND COALESCE(object_name, '') = ?
+             AND COALESCE(variant_name, '') = ?
+             AND COALESCE(is_deleted, 0) = 0
+           LIMIT 1`,
+          [categoryName, seriesName, variantName]
+        );
+        if (variantProfile) {
+          let extra: Record<string, unknown> = {};
+          try {
+            extra = JSON.parse(String(variantProfile.extra_json || '{}')) || {};
+          } catch {
+            extra = {};
+          }
+          extra.qiandao_flash_buy_limit = {
+            as_of: asOf,
+            source: 'user_oral',
+            old_rule: 'about 1% of listed qty (500->5, 600->6, 700->7)',
+            new_rule: 'one account can buy 30 regardless of listed qty',
+            observed_on: variantName,
+            observed_event: 'one account swept 30, price jumped immediately',
+            invented_price: false
+          };
+          await dbRun(
+            db,
+            `UPDATE category_profiles
+             SET experience_notes = ?, extra_json = ?, note = ?, updated_at = CURRENT_TIMESTAMP
+             WHERE id = ?`,
+            [
+              appendOnce(
+                variantProfile.experience_notes,
+                marker,
+                `${marker}。千岛闪购单号限购改为固定30只，不再跟挂牌量约1%走。有人刚才一号扫了30只遇见的惊喜，价格瞬间被拉上。拉盘更好拉，砸盘也更好砸。只记盘口规则，不改「只盯不买」，不补造跳升后的价格。`
+              ),
+              JSON.stringify(extra),
+              appendOnce(variantProfile.note, marker, `${marker}。用户口述平台限购变更；不改写2026-09-26冻结结论。`),
+              variantProfile.id
+            ]
+          );
+        }
+
+        const parent = await dbGet<{ id: number; experience_notes: string; decision_notes: string }>(
+          db,
+          `SELECT id, experience_notes, decision_notes
+           FROM category_profiles
+           WHERE category_name = ?
+             AND COALESCE(object_name, '') = ''
+             AND COALESCE(variant_name, '') = ''
+             AND COALESCE(is_deleted, 0) = 0
+           ORDER BY CASE status WHEN 'active' THEN 0 ELSE 1 END, id
+           LIMIT 1`,
+          [categoryName]
+        );
+        if (parent) {
+          await dbRun(
+            db,
+            `UPDATE category_profiles
+             SET experience_notes = ?, decision_notes = ?, updated_at = CURRENT_TIMESTAMP
+             WHERE id = ?`,
+            [
+              appendOnce(
+                parent.experience_notes,
+                marker,
+                `${marker}。千岛买娃旧限购约等于挂牌量1%（500/5、600/6、700/7）；现在不论出售多少，一个号可买30只。备号需求下降，单号瞬时冲击变大。`
+              ),
+              appendOnce(
+                parent.decision_notes,
+                '千岛单号30只',
+                '看千岛拉砸时先问单号还能吃多深。2026-10-11起按一号30只计，不再按旧的1%挂牌量。规则变更不等于可以追扫货盘。'
+              ),
+              parent.id
+            ]
+          );
+        }
+      }
+
+      if (await migrationTableExists(db, 'product_archives')) {
+        const archive = await dbGet<{ id: number; experience_note: string }>(
+          db,
+          `SELECT id, experience_note
+           FROM product_archives
+           WHERE archive_name = ? AND COALESCE(is_deleted, 0) = 0
+           LIMIT 1`,
+          [archiveName]
+        );
+        if (archive) {
+          await dbRun(
+            db,
+            `UPDATE product_archives
+             SET experience_note = ?, updated_at = CURRENT_TIMESTAMP
+             WHERE id = ?`,
+            [
+              appendOnce(
+                archive.experience_note,
+                marker,
+                `${marker}。平台闪购限购放宽后，有人一号扫了30只，价格瞬间被拉上。这是盘口冲击，不把扫货写成承接变硬，也不改只盯不买。跳升后的精确价未报，不补造。`
+              ),
+              archive.id
+            ]
+          );
+
+          if (await migrationTableExists(db, 'product_archive_stages')) {
+            const stageName = '千岛单号限购放宽后的扫货';
+            const existingStage = await dbGet<{ id: number }>(
+              db,
+              `SELECT id FROM product_archive_stages
+               WHERE archive_id = ? AND stage_name = ? AND COALESCE(is_deleted, 0) = 0
+               LIMIT 1`,
+              [archive.id, stageName]
+            );
+            if (!existingStage) {
+              await dbRun(
+                db,
+                `INSERT INTO product_archive_stages
+                  (archive_id, stage_name, time_text, stage_type, stage_summary, action_rule,
+                   evidence_note, confidence, sort_order, note, is_deleted, created_at, updated_at)
+                 VALUES (?, ?, ?, ?, ?, ?, ?, 'rough', ?, ?, 0, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)`,
+                [
+                  archive.id,
+                  stageName,
+                  asOf,
+                  '盘口规则 / 人为扫货',
+                  '千岛闪购单号限购改为固定30只。有人刚才一号扫了30只遇见的惊喜，价格瞬间被拉上。拉盘更好拉，砸盘也更好砸。',
+                  '只记录限购变更和这次扫货冲击。不把30只扫货写成买入许可，也不改品种档案的只盯不买。',
+                  '2026-10-11用户口述。未报扫后精确价，不向日线补写。',
+                  3,
+                  '平台规则变更，适用于千岛闪购买娃，不单属于这一款。'
+                ]
+              );
+            }
+          }
+        }
+      }
+
+      const rule = await dbGet<{ id: number }>(
+        db,
+        'SELECT id FROM rule_experiences WHERE title = ? AND COALESCE(is_deleted, 0) = 0 LIMIT 1',
+        [ruleTitle]
+      );
+      if (rule && (await migrationTableExists(db, 'audit_logs'))) {
+        await dbRun(
+          db,
+          `INSERT OR IGNORE INTO audit_logs
+            (id, timestamp, module, action, target, status, detail, entity_id,
+             path, domain, workspace, created_at, updated_at)
+           VALUES (?, CURRENT_TIMESTAMP, '规则经验', 'create', ?, 'success', ?, ?,
+                   '/review/rule-experiences', 'business', 'business', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)`,
+          [
+            'audit-rule-qiandao-flash-buy-limit-20261011',
+            ruleTitle,
+            JSON.stringify({
+              asOf,
+              oldRule: 'about 1% of listed qty',
+              newRule: '30 per account',
+              observedOn: variantName,
+              inventedPrice: false
+            }),
+            String(rule.id)
+          ]
+        );
+      }
+    }
+  },
+  {
     id: '20261012_001_seed_popmart_starry_night_wish_tree',
     name: 'Add 泡泡玛特/福袋专属/星夜许愿树毛绒公仔挂件 with 千岛 mapping and oral price 2168',
     run: async (db: any) => {
@@ -14347,7 +14574,7 @@ ${marker}：大网红本人亲自上阵、加价卖货。币圈一批大佬反�
       if (!(await migrationTableExists(db, 'task_center_tasks'))) return;
 
       const configJson = JSON.stringify({ prefer_xiaoge: false });
-      const message = '每天拉取小鸽报价。优先用二手成色价；成色接口没有数据时，用销售报价板补当天还没有价格的已有型号。不新建对象，不覆盖当天已有的其它来源。苹果手机只匹配已启用的型号和颜色。';
+      const message = '每天拉取小鸽回收价。只用二手成色回收价；没有回收价时任务失败，不使用销售报价。不新建对象，不覆盖近两天已有的其它来源。苹果手机只匹配已启用的型号和颜色。';
       await dbRun(
         db,
         `INSERT OR IGNORE INTO task_center_tasks
@@ -14402,258 +14629,31 @@ ${marker}：大网红本人亲自上阵、加价卖货。币圈一批大佬反�
     }
   },
   {
-    id: '20261105_001_bjhq_daily_checkin',
-    name: 'Add Beijing Universal Resort daily check-in task',
-    sql: `
-      INSERT OR IGNORE INTO task_center_tasks
-        (task_key, name, domain, task_type, enabled, schedule_time, schedule_days, priority, config_json, last_status, last_message)
-      VALUES
-        (
-          'bjhq_daily_checkin',
-          '北京环球签到',
-          'business',
-          'bjhq_daily_checkin',
-          1,
-          '09:15',
-          'every_day',
-          40,
-          '{}',
-          'pending',
-          '每天自动完成北京环球度假区互动福利站签到；凭证读服务器环境变量'
-        );
-
-      UPDATE task_center_tasks
-      SET task_type = 'bjhq_daily_checkin',
-          domain = 'business',
-          schedule_time = CASE WHEN schedule_time IS NULL OR schedule_time = '' THEN '09:15' ELSE schedule_time END,
-          schedule_days = 'every_day',
-          config_json = CASE
-            WHEN config_json IS NULL OR config_json = '' THEN '{}'
-            ELSE config_json
-          END,
-          last_message = '每天自动完成北京环球度假区互动福利站签到；凭证读服务器环境变量',
-          updated_at = CURRENT_TIMESTAMP
-      WHERE task_key = 'bjhq_daily_checkin';
-    `
-  },
-{
-    id: '20261011_002_record_qiandao_flash_buy_limit_change',
-    name: 'Record Qiandao flash per-account buy-limit change from ~1% to 30, observed on 遇见的惊喜',
+    id: '20261017_001_drop_position_batch_amount',
+    name: 'Drop legacy position_batches.batch_amount',
     run: async (db: any) => {
-      const asOf = '2026-10-11';
-      const marker = `2026-10-11补充：千岛闪购单号限购改为30`;
-      const ruleTitle = '千岛闪购单号限购从约1%改为固定30只';
-      const categoryName = '泡泡玛特';
-      const seriesName = 'Zsiga';
-      const variantName = '遇见的惊喜';
-      const archiveName = `${seriesName} / ${variantName}`;
+      if (!(await migrationTableExists(db, 'position_batches'))) return;
 
-      const appendOnce = (current: unknown, key: string, addition: string) => {
-        const text = String(current || '').trim();
-        if (text.includes(key)) return text;
-        return [text, addition].filter(Boolean).join('\n\n');
-      };
+      const columns = await dbAll<any>(db, 'PRAGMA table_info(position_batches)');
+      const hasBatchAmount = columns.some((column: any) => column.name === 'batch_amount');
+      if (!hasBatchAmount) return;
 
-      if (await migrationTableExists(db, 'rule_experiences')) {
-        const existingRule = await dbGet<{ id: number }>(
-          db,
-          'SELECT id FROM rule_experiences WHERE title = ? AND COALESCE(is_deleted, 0) = 0 LIMIT 1',
-          [ruleTitle]
-        );
-        if (!existingRule) {
-          await dbRun(
-            db,
-            `INSERT INTO rule_experiences
-              (title, type, track, source_case, core_content, summary_conclusion, note,
-               source_type, source_id, is_deleted, created_at, updated_at)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)`,
-            [
-              ruleTitle,
-              '盘口微观结构',
-              '泡泡玛特 / 千岛闪购',
-              `${asOf} 用户口述。遇见的惊喜有人一号扫了30只，价格瞬间被拉上。`,
-              '旧规则：千岛买娃按挂牌量约1%限购。出售500只以内，一个号最多买5只；出售600只最多买6只；出售700只最多买7只。新规则（用户2026-10-11观察）：不管出售多少只，一个号可以买30只。炒作侧少备号就能一次吃更深；拉盘更好拉，砸盘也更好砸，有利有弊。这是平台限购变更，不是供给或承接结论，也不构成买入许可。',
-              '单号可扫深度从约1%挂牌量抬到固定30只。盘口瞬时冲击变大，备号成本下降。拉砸都更容易，不作方向判断。',
-              '系统此前没有这条规则。扫货检测原先按5只一手数次估，单笔30会漏。价格跳升幅度未报，不补造。'
-            ]
-          );
-        }
+      const hasBatchCost = columns.some((column: any) => column.name === 'batch_cost');
+      if (!hasBatchCost) {
+        await ensureMigrationColumn(db, 'position_batches', 'batch_cost', 'REAL');
       }
 
-      if (await migrationTableExists(db, 'category_profiles')) {
-        const variantProfile = await dbGet<{
-          id: number;
-          experience_notes: string;
-          extra_json: string;
-          note: string;
-        }>(
-          db,
-          `SELECT id, experience_notes, extra_json, note
-           FROM category_profiles
-           WHERE category_name = ?
-             AND COALESCE(object_name, '') = ?
-             AND COALESCE(variant_name, '') = ?
-             AND COALESCE(is_deleted, 0) = 0
-           LIMIT 1`,
-          [categoryName, seriesName, variantName]
-        );
-        if (variantProfile) {
-          let extra: Record<string, unknown> = {};
-          try {
-            extra = JSON.parse(String(variantProfile.extra_json || '{}')) || {};
-          } catch {
-            extra = {};
-          }
-          extra.qiandao_flash_buy_limit = {
-            as_of: asOf,
-            source: 'user_oral',
-            old_rule: 'about 1% of listed qty (500->5, 600->6, 700->7)',
-            new_rule: 'one account can buy 30 regardless of listed qty',
-            observed_on: variantName,
-            observed_event: 'one account swept 30, price jumped immediately',
-            invented_price: false
-          };
-          await dbRun(
-            db,
-            `UPDATE category_profiles
-             SET experience_notes = ?, extra_json = ?, note = ?, updated_at = CURRENT_TIMESTAMP
-             WHERE id = ?`,
-            [
-              appendOnce(
-                variantProfile.experience_notes,
-                marker,
-                `${marker}。千岛闪购单号限购改为固定30只，不再跟挂牌量约1%走。有人刚才一号扫了30只遇见的惊喜，价格瞬间被拉上。拉盘更好拉，砸盘也更好砸。只记盘口规则，不改「只盯不买」，不补造跳升后的价格。`
-              ),
-              JSON.stringify(extra),
-              appendOnce(variantProfile.note, marker, `${marker}。用户口述平台限购变更；不改写2026-09-26冻结结论。`),
-              variantProfile.id
-            ]
-          );
-        }
-
-        const parent = await dbGet<{ id: number; experience_notes: string; decision_notes: string }>(
-          db,
-          `SELECT id, experience_notes, decision_notes
-           FROM category_profiles
-           WHERE category_name = ?
-             AND COALESCE(object_name, '') = ''
-             AND COALESCE(variant_name, '') = ''
-             AND COALESCE(is_deleted, 0) = 0
-           ORDER BY CASE status WHEN 'active' THEN 0 ELSE 1 END, id
-           LIMIT 1`,
-          [categoryName]
-        );
-        if (parent) {
-          await dbRun(
-            db,
-            `UPDATE category_profiles
-             SET experience_notes = ?, decision_notes = ?, updated_at = CURRENT_TIMESTAMP
-             WHERE id = ?`,
-            [
-              appendOnce(
-                parent.experience_notes,
-                marker,
-                `${marker}。千岛买娃旧限购约等于挂牌量1%（500/5、600/6、700/7）；现在不论出售多少，一个号可买30只。备号需求下降，单号瞬时冲击变大。`
-              ),
-              appendOnce(
-                parent.decision_notes,
-                '千岛单号30只',
-                '看千岛拉砸时先问单号还能吃多深。2026-10-11起按一号30只计，不再按旧的1%挂牌量。规则变更不等于可以追扫货盘。'
-              ),
-              parent.id
-            ]
-          );
-        }
-      }
-
-      if (await migrationTableExists(db, 'product_archives')) {
-        const archive = await dbGet<{ id: number; experience_note: string }>(
-          db,
-          `SELECT id, experience_note
-           FROM product_archives
-           WHERE archive_name = ? AND COALESCE(is_deleted, 0) = 0
-           LIMIT 1`,
-          [archiveName]
-        );
-        if (archive) {
-          await dbRun(
-            db,
-            `UPDATE product_archives
-             SET experience_note = ?, updated_at = CURRENT_TIMESTAMP
-             WHERE id = ?`,
-            [
-              appendOnce(
-                archive.experience_note,
-                marker,
-                `${marker}。平台闪购限购放宽后，有人一号扫了30只，价格瞬间被拉上。这是盘口冲击，不把扫货写成承接变硬，也不改只盯不买。跳升后的精确价未报，不补造。`
-              ),
-              archive.id
-            ]
-          );
-
-          if (await migrationTableExists(db, 'product_archive_stages')) {
-            const stageName = '千岛单号限购放宽后的扫货';
-            const existingStage = await dbGet<{ id: number }>(
-              db,
-              `SELECT id FROM product_archive_stages
-               WHERE archive_id = ? AND stage_name = ? AND COALESCE(is_deleted, 0) = 0
-               LIMIT 1`,
-              [archive.id, stageName]
-            );
-            if (!existingStage) {
-              await dbRun(
-                db,
-                `INSERT INTO product_archive_stages
-                  (archive_id, stage_name, time_text, stage_type, stage_summary, action_rule,
-                   evidence_note, confidence, sort_order, note, is_deleted, created_at, updated_at)
-                 VALUES (?, ?, ?, ?, ?, ?, ?, 'rough', ?, ?, 0, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)`,
-                [
-                  archive.id,
-                  stageName,
-                  asOf,
-                  '盘口规则 / 人为扫货',
-                  '千岛闪购单号限购改为固定30只。有人刚才一号扫了30只遇见的惊喜，价格瞬间被拉上。拉盘更好拉，砸盘也更好砸。',
-                  '只记录限购变更和这次扫货冲击。不把30只扫货写成买入许可，也不改品种档案的只盯不买。',
-                  '2026-10-11用户口述。未报扫后精确价，不向日线补写。',
-                  3,
-                  '平台规则变更，适用于千岛闪购买娃，不单属于这一款。'
-                ]
-              );
-            }
-          }
-        }
-      }
-
-      const rule = await dbGet<{ id: number }>(
+      await dbRun(
         db,
-        'SELECT id FROM rule_experiences WHERE title = ? AND COALESCE(is_deleted, 0) = 0 LIMIT 1',
-        [ruleTitle]
+        `UPDATE position_batches
+         SET batch_cost = batch_amount
+         WHERE batch_cost IS NULL
+           AND batch_amount IS NOT NULL`
       );
-      if (rule && (await migrationTableExists(db, 'audit_logs'))) {
-        await dbRun(
-          db,
-          `INSERT OR IGNORE INTO audit_logs
-            (id, timestamp, module, action, target, status, detail, entity_id,
-             path, domain, workspace, created_at, updated_at)
-           VALUES (?, CURRENT_TIMESTAMP, '规则经验', 'create', ?, 'success', ?, ?,
-                   '/review/rule-experiences', 'business', 'business', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)`,
-          [
-            'audit-rule-qiandao-flash-buy-limit-20261011',
-            ruleTitle,
-            JSON.stringify({
-              asOf,
-              oldRule: 'about 1% of listed qty',
-              newRule: '30 per account',
-              observedOn: variantName,
-              inventedPrice: false
-            }),
-            String(rule.id)
-          ]
-        );
-      }
+      await dbExec(db, 'ALTER TABLE position_batches DROP COLUMN batch_amount');
     }
   },
-{
+  {
     id: '20261019_001_seed_yidun_slider_debug_case',
     name: 'Record the Yidun slider close-out as a validated technical case',
     run: async (db: any) => {
@@ -14794,7 +14794,7 @@ ${marker}：大网红本人亲自上阵、加价卖货。币圈一批大佬反�
       }
     }
   },
-{
+  {
     id: '20261019_002_seed_cmcc_h5_iphone_restock_case',
     name: 'Record the China Mobile H5 iPhone restock monitor as a validated technical case',
     run: async (db: any) => {
@@ -14933,7 +14933,7 @@ ${marker}：大网红本人亲自上阵、加价卖货。币圈一批大佬反�
       }
     }
   },
-{
+  {
     id: '20261023_001_xiaoge_t1_backfill',
     name: 'Switch Xiaoge daily task to history backfill',
     run: async (db: any) => {
@@ -14962,7 +14962,7 @@ ${marker}：大网红本人亲自上阵、加价卖货。币圈一批大佬反�
       );
     }
   },
-{
+  {
     id: '20261024_001_seed_foxconn_leverage_swing_tail_case',
     name: 'Record the Foxconn leverage swing as a short-tail discipline failure',
     run: async (db: any) => {
@@ -15107,7 +15107,7 @@ ${marker}：大网红本人亲自上阵、加价卖货。币圈一批大佬反�
       }
     }
   },
-{
+  {
     id: '20261031_001_seed_chuang_etf_cost_exit_boundary_case',
     name: 'Record dual-innovation ETF cost-advantage vs terminal exit boundary case',
     run: async (db: any) => {
@@ -15285,7 +15285,7 @@ ${marker}：大网红本人亲自上阵、加价卖货。币圈一批大佬反�
       }
     }
   },
-{
+  {
     id: '20261102_001_rename_cshrich_labels_to_changshenghong',
     name: 'Rename 潮收汇 source labels to 长盛鸿',
     run: async (db: any) => {
@@ -15319,6 +15319,41 @@ ${marker}：大网红本人亲自上阵、加价卖货。币圈一批大佬反�
         );
       }
     }
+  },
+  {
+    id: '20261105_001_bjhq_daily_checkin',
+    name: 'Add Beijing Universal Resort daily check-in task',
+    sql: `
+      INSERT OR IGNORE INTO task_center_tasks
+        (task_key, name, domain, task_type, enabled, schedule_time, schedule_days, priority, config_json, last_status, last_message)
+      VALUES
+        (
+          'bjhq_daily_checkin',
+          '北京环球签到',
+          'business',
+          'bjhq_daily_checkin',
+          1,
+          '09:15',
+          'every_day',
+          40,
+          '{}',
+          'pending',
+          '每天自动完成北京环球度假区互动福利站签到；凭证读服务器环境变量'
+        );
+
+      UPDATE task_center_tasks
+      SET task_type = 'bjhq_daily_checkin',
+          domain = 'business',
+          schedule_time = CASE WHEN schedule_time IS NULL OR schedule_time = '' THEN '09:15' ELSE schedule_time END,
+          schedule_days = 'every_day',
+          config_json = CASE
+            WHEN config_json IS NULL OR config_json = '' THEN '{}'
+            ELSE config_json
+          END,
+          last_message = '每天自动完成北京环球度假区互动福利站签到；凭证读服务器环境变量',
+          updated_at = CURRENT_TIMESTAMP
+      WHERE task_key = 'bjhq_daily_checkin';
+    `
   },
   {
     id: '20261116_001_seed_dawawa_clot_gangshangkaihua',
@@ -16014,6 +16049,74 @@ ${marker}：大网红本人亲自上阵、加价卖货。币圈一批大佬反�
     }
   },
   {
+    id: '20261119_001_split_snake_maotai_bottle_and_case',
+    name: 'Split 蛇年茅台 bottle quotes off 原件 so 原件 follows source case price',
+    run: async (db: any) => {
+      if (!(await migrationTableExists(db, 'categories'))) return;
+      if (!(await migrationTableExists(db, 'objects'))) return;
+      if (!(await migrationTableExists(db, 'variants'))) return;
+
+      const category = await dbGet<{ id: number }>(
+        db,
+        'SELECT id FROM categories WHERE name = ?',
+        [ELEPHANT_WINE_CATEGORY_NAME]
+      );
+      if (!category) return;
+      const object = await dbGet<{ id: number }>(
+        db,
+        'SELECT id FROM objects WHERE category_id = ? AND name = ?',
+        [category.id, '茅台']
+      );
+      if (!object) return;
+
+      await dbRun(
+        db,
+        'INSERT OR IGNORE INTO variants (object_id, name, created_at, updated_at) VALUES (?, ?, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)',
+        [object.id, '蛇年茅台单瓶']
+      );
+      await dbRun(
+        db,
+        'UPDATE variants SET is_archived = 0, archived_at = NULL, updated_at = CURRENT_TIMESTAMP WHERE object_id = ? AND name = ?',
+        [object.id, '蛇年茅台单瓶']
+      );
+
+      if (!(await migrationTableExists(db, 'price_records'))) return;
+      // 源站同一产品 252 今天改成整箱价；低于整箱口径的历史点是单瓶。
+      await dbRun(
+        db,
+        `UPDATE price_records
+         SET variant = ?,
+             updated_at = CURRENT_TIMESTAMP
+         WHERE category = ?
+           AND object_name = ?
+           AND COALESCE(variant, '') = ?
+           AND CAST(price AS REAL) > 1
+           AND CAST(price AS REAL) < 6000`,
+        ['蛇年茅台单瓶', ELEPHANT_WINE_CATEGORY_NAME, '茅台', '蛇年茅台原件']
+      );
+    }
+  },
+  {
+    id: '20261121_001_scale_aimaotai_kg_case_history',
+    name: 'Scale 公斤茅台原件 bottle-era quotes to 6-bottle case prices',
+    run: async (db: any) => {
+      if (!(await migrationTableExists(db, 'price_records'))) return;
+      // 源站产品 235 在 2026-04-08 起改报原箱；此前挂在「公斤茅台原件」上的是单瓶价。
+      await dbRun(
+        db,
+        `UPDATE price_records
+         SET price = CAST(price AS REAL) * 6,
+             updated_at = CURRENT_TIMESTAMP
+         WHERE category = ?
+           AND object_name = ?
+           AND COALESCE(variant, '') = ?
+           AND CAST(price AS REAL) > 1
+           AND CAST(price AS REAL) < 8000`,
+        [ELEPHANT_WINE_CATEGORY_NAME, '爱茅台', '公斤茅台原件']
+      );
+    }
+  },
+  {
     id: '20261123_001_qiandao_goclient_daily',
     name: 'Seed Qiandao goclient daily task for bid book and 365-day curve fill',
     run: async (db: any) => {
@@ -16070,8 +16173,866 @@ ${marker}：大网红本人亲自上阵、加价卖货。币圈一批大佬反�
         ]
       );
     }
+  },
+  {
+    id: '20261123_002_seed_youpin_cs2',
+    name: 'Seed CS2 circulating SKUs, Youpin mappings and daily quote task',
+    run: async (db: any) => {
+      if (!(await migrationTableExists(db, 'categories'))) return;
+      if (!(await migrationTableExists(db, 'objects'))) return;
+      if (!(await migrationTableExists(db, 'variants'))) return;
+
+      let category = await dbGet<{ id: number; name: string }>(
+        db,
+        'SELECT id, name FROM categories WHERE name = ?',
+        [YOUPIN_CS2_CATEGORY_NAME]
+      );
+      if (!category) {
+        await dbRun(
+          db,
+          'INSERT INTO categories (name, created_at, updated_at) VALUES (?, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)',
+          [YOUPIN_CS2_CATEGORY_NAME]
+        );
+        category = await dbGet<{ id: number; name: string }>(
+          db,
+          'SELECT id, name FROM categories WHERE name = ?',
+          [YOUPIN_CS2_CATEGORY_NAME]
+        );
+      }
+      if (!category) throw new Error('Failed to ensure CS2饰品 category');
+
+      await dbRun(
+        db,
+        "UPDATE categories SET tracking_mode = 'active', is_archived = 0, archived_at = NULL, updated_at = CURRENT_TIMESTAMP WHERE id = ?",
+        [category.id]
+      );
+
+      const objectCache = new Map<string, { id: number; name: string }>();
+      const ensureObject = async (objectName: string) => {
+        const cached = objectCache.get(objectName);
+        if (cached) return cached;
+        await dbRun(
+          db,
+          'INSERT OR IGNORE INTO objects (category_id, name, created_at, updated_at) VALUES (?, ?, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)',
+          [category.id, objectName]
+        );
+        const object = await dbGet<{ id: number; name: string }>(
+          db,
+          'SELECT id, name FROM objects WHERE category_id = ? AND name = ?',
+          [category.id, objectName]
+        );
+        if (!object) throw new Error(`Failed to ensure object ${objectName}`);
+        await dbRun(
+          db,
+          'UPDATE objects SET is_archived = 0, archived_at = NULL, updated_at = CURRENT_TIMESTAMP WHERE id = ?',
+          [object.id]
+        );
+        objectCache.set(objectName, object);
+        return object;
+      };
+
+      for (const item of YOUPIN_CS2_CATALOG) {
+        const object = await ensureObject(item.objectName);
+        await dbRun(
+          db,
+          'INSERT OR IGNORE INTO variants (object_id, name, created_at, updated_at) VALUES (?, ?, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)',
+          [object.id, item.variantName]
+        );
+        const variant = await dbGet<{ id: number; name: string }>(
+          db,
+          'SELECT id, name FROM variants WHERE object_id = ? AND name = ?',
+          [object.id, item.variantName]
+        );
+        if (!variant) throw new Error(`Failed to ensure variant ${item.objectName}/${item.variantName}`);
+        await dbRun(
+          db,
+          'UPDATE variants SET is_archived = 0, archived_at = NULL, updated_at = CURRENT_TIMESTAMP WHERE id = ?',
+          [variant.id]
+        );
+
+        if (!(await migrationTableExists(db, 'source_mappings'))) continue;
+        const mappingNote = `悠悠有品 ${item.marketHashName}。只接该磨损档流通款，不接 StatTrak、纪念版和贴纸唯一件。`;
+        const externalMeta = JSON.stringify(buildYoupinCs2ExternalMeta(item));
+        await dbRun(
+          db,
+          `INSERT OR IGNORE INTO source_mappings
+             (source_key, source_name, external_key, external_name, external_meta_json,
+              category_id, object_id, variant_id, category_name, object_name, variant_name,
+              status, note)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          [
+            YOUPIN_CS2_SOURCE_KEY,
+            YOUPIN_CS2_SOURCE_NAME,
+            item.marketHashName,
+            item.marketHashName,
+            externalMeta,
+            category.id,
+            object.id,
+            variant.id,
+            category.name,
+            object.name,
+            variant.name,
+            'enabled',
+            mappingNote
+          ]
+        );
+        await dbRun(
+          db,
+          `UPDATE source_mappings
+           SET source_name = ?,
+               external_name = ?,
+               external_meta_json = ?,
+               category_id = ?,
+               object_id = ?,
+               variant_id = ?,
+               category_name = ?,
+               object_name = ?,
+               variant_name = ?,
+               status = CASE WHEN status = 'disabled' THEN status ELSE 'enabled' END,
+               note = CASE WHEN status = 'disabled' THEN note ELSE ? END,
+               updated_at = CURRENT_TIMESTAMP
+           WHERE source_key = ? AND external_key = ?`,
+          [
+            YOUPIN_CS2_SOURCE_NAME,
+            item.marketHashName,
+            externalMeta,
+            category.id,
+            object.id,
+            variant.id,
+            category.name,
+            object.name,
+            variant.name,
+            mappingNote,
+            YOUPIN_CS2_SOURCE_KEY,
+            item.marketHashName
+          ]
+        );
+      }
+
+      if (!(await migrationTableExists(db, 'task_center_tasks'))) return;
+      const message = '每天 19:20 按启用映射抓悠悠有品在售底价和求购，只写流通款，不接贴纸唯一件。需要 YOUPIN_TOKEN。';
+      const configJson = '{"task_timeout_minutes":15}';
+      await dbRun(
+        db,
+        `INSERT OR IGNORE INTO task_center_tasks
+           (task_key, name, domain, workspace, task_type, enabled, schedule_time, schedule_days, priority, config_json, last_status, last_message)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        [
+          YOUPIN_CS2_TASK_KEY,
+          '悠悠 CS2 流通款日更',
+          'price',
+          'business',
+          YOUPIN_CS2_TASK_KEY,
+          1,
+          '19:20',
+          'every_day',
+          37,
+          configJson,
+          'pending',
+          message
+        ]
+      );
+      await dbRun(
+        db,
+        `UPDATE task_center_tasks
+         SET name = ?,
+             task_type = ?,
+             domain = ?,
+             workspace = ?,
+             enabled = 1,
+             schedule_time = CASE WHEN schedule_time IS NULL OR schedule_time = '' THEN ? ELSE schedule_time END,
+             schedule_days = ?,
+             priority = ?,
+             config_json = CASE WHEN config_json IS NULL OR config_json = '' OR config_json = '{}' THEN ? ELSE config_json END,
+             last_message = ?,
+             updated_at = CURRENT_TIMESTAMP
+         WHERE task_key = ?`,
+        [
+          '悠悠 CS2 流通款日更',
+          YOUPIN_CS2_TASK_KEY,
+          'price',
+          'business',
+          '19:20',
+          'every_day',
+          37,
+          configJson,
+          message,
+          YOUPIN_CS2_TASK_KEY
+        ]
+      );
+    }
+  },
+  {
+    id: '20261127_001_rejected_opportunity_risk_check_link',
+    name: 'Link rejected opportunities to risk check records one-to-one',
+    run: async (db: any) => {
+      if (!(await migrationTableExists(db, 'rejected_opportunities'))) return;
+      await ensureMigrationColumn(db, 'rejected_opportunities', 'risk_check_record_id', 'INTEGER');
+      await dbExec(
+        db,
+        `CREATE UNIQUE INDEX IF NOT EXISTS idx_rejected_opportunities_risk_check_record_id
+         ON rejected_opportunities(risk_check_record_id)
+         WHERE risk_check_record_id IS NOT NULL AND COALESCE(is_deleted, 0) = 0`
+      );
+    }
+  },
+  {
+    id: '20261207_001_upgrade_youpin_cs2_standard_catalog',
+    name: 'Upgrade Youpin CS2 catalog to 20 standard hard-currency SKUs and scrub inverted bid snapshots',
+    run: async (db: any) => {
+      if (!(await migrationTableExists(db, 'categories'))) return;
+      if (!(await migrationTableExists(db, 'objects'))) return;
+      if (!(await migrationTableExists(db, 'variants'))) return;
+
+      let category = await dbGet<{ id: number; name: string }>(
+        db,
+        'SELECT id, name FROM categories WHERE name = ?',
+        [YOUPIN_CS2_CATEGORY_NAME]
+      );
+      if (!category) {
+        await dbRun(
+          db,
+          'INSERT INTO categories (name, created_at, updated_at) VALUES (?, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)',
+          [YOUPIN_CS2_CATEGORY_NAME]
+        );
+        category = await dbGet<{ id: number; name: string }>(
+          db,
+          'SELECT id, name FROM categories WHERE name = ?',
+          [YOUPIN_CS2_CATEGORY_NAME]
+        );
+      }
+      if (!category) throw new Error('Failed to ensure CS2饰品 category');
+
+      await dbRun(
+        db,
+        "UPDATE categories SET tracking_mode = 'active', is_archived = 0, archived_at = NULL, updated_at = CURRENT_TIMESTAMP WHERE id = ?",
+        [category.id]
+      );
+
+      await ensureYoupinCs2CatalogItems(db, category);
+
+      if (await migrationTableExists(db, 'source_mappings')) {
+        const placeholders = YOUPIN_CS2_CATALOG_EXTERNAL_KEYS.map(() => '?').join(', ');
+        await dbRun(
+          db,
+          `UPDATE source_mappings
+           SET status = 'disabled',
+               note = '已从标准通货池移除',
+               updated_at = CURRENT_TIMESTAMP
+           WHERE source_key = ?
+             AND external_key NOT IN (${placeholders})`,
+          [YOUPIN_CS2_SOURCE_KEY, ...YOUPIN_CS2_CATALOG_EXTERNAL_KEYS]
+        );
+      }
+
+      for (const item of YOUPIN_CS2_RETIRED_CATALOG) {
+        const object = await dbGet<{ id: number; name: string }>(
+          db,
+          'SELECT id, name FROM objects WHERE category_id = ? AND name = ?',
+          [category.id, item.objectName]
+        );
+        if (!object) continue;
+        if (await youpinCs2ObjectHasBusinessRefs(db, category.name, object.name, object.id)) continue;
+
+        await dbRun(
+          db,
+          `UPDATE variants
+           SET is_archived = 1, archived_at = CURRENT_TIMESTAMP, updated_at = CURRENT_TIMESTAMP
+           WHERE object_id = ? AND name = ? AND COALESCE(is_archived, 0) = 0`,
+          [object.id, item.variantName]
+        );
+        await dbRun(
+          db,
+          `UPDATE objects
+           SET is_archived = 1, archived_at = CURRENT_TIMESTAMP, updated_at = CURRENT_TIMESTAMP
+           WHERE id = ? AND COALESCE(is_archived, 0) = 0`,
+          [object.id]
+        );
+      }
+
+      if (!(await migrationTableExists(db, 'market_book_snapshots'))) return;
+      const dirtySnapshots = await dbAll<{ id: number; flash_min_price: number }>(
+        db,
+        `SELECT id, flash_min_price
+           FROM market_book_snapshots
+          WHERE source_key = ?
+            AND bid_price IS NOT NULL
+            AND flash_min_price IS NOT NULL
+            AND bid_price > flash_min_price`,
+        [YOUPIN_CS2_SOURCE_KEY]
+      );
+      if (!dirtySnapshots.length) return;
+
+      const dirtyIds = dirtySnapshots.map((row) => row.id);
+      const idPlaceholders = dirtyIds.map(() => '?').join(', ');
+      await dbRun(
+        db,
+        `UPDATE market_book_snapshots
+         SET bid_price = NULL,
+             bid_qty = NULL,
+             display_price = flash_min_price,
+             price_kind = 'flash_min',
+             updated_at = CURRENT_TIMESTAMP
+         WHERE id IN (${idPlaceholders})`,
+        dirtyIds
+      );
+
+      if (await migrationTableExists(db, 'market_book_levels')) {
+        await dbRun(
+          db,
+          `DELETE FROM market_book_levels
+            WHERE side = 'bid'
+              AND snapshot_id IN (${idPlaceholders})`,
+          dirtyIds
+        );
+      }
+    }
+  },
+  {
+    id: '20261207_002_cleanup_youpin_cs2_orphan_bid_levels',
+    name: 'Delete leftover Youpin CS2 bid levels after dirty snapshots had bid_price cleared',
+    run: async (db: any) => {
+      if (!(await migrationTableExists(db, 'market_book_snapshots'))) return;
+      if (!(await migrationTableExists(db, 'market_book_levels'))) return;
+      await dbRun(
+        db,
+        `DELETE FROM market_book_levels
+          WHERE side = 'bid'
+            AND snapshot_id IN (
+              SELECT id FROM market_book_snapshots
+              WHERE source_key = 'youpin_cs2' AND bid_price IS NULL
+            )`
+      );
+    }
+  },
+  {
+    id: '20261214_001_fill_youpin_cs2_template_ids',
+    name: 'Fill verified Youpin CS2 template_id values into source mapping metadata',
+    run: async (db: any) => {
+      if (!(await migrationTableExists(db, 'source_mappings'))) return;
+      for (const item of YOUPIN_CS2_CATALOG) {
+        if (!item.templateId) continue;
+        const existing = await dbGet<{ external_meta_json?: string | null; object_name?: string }>(
+          db,
+          `SELECT external_meta_json, object_name
+             FROM source_mappings
+            WHERE source_key = ? AND external_key = ?`,
+          [YOUPIN_CS2_SOURCE_KEY, item.marketHashName]
+        );
+        if (!existing) continue;
+        const nextMeta = buildYoupinCs2ExternalMeta(item, existing.external_meta_json);
+        nextMeta.template_id = item.templateId;
+        if (item.query) nextMeta.query = item.query;
+        const clearBayonetError = item.objectName === '刺刀';
+        await dbRun(
+          db,
+          `UPDATE source_mappings
+           SET external_meta_json = ?,
+               last_error = CASE WHEN ? = 1 THEN NULL ELSE last_error END,
+               updated_at = CURRENT_TIMESTAMP
+           WHERE source_key = ? AND external_key = ?`,
+          [
+            JSON.stringify(nextMeta),
+            clearBayonetError ? 1 : 0,
+            YOUPIN_CS2_SOURCE_KEY,
+            item.marketHashName
+          ]
+        );
+      }
+    }
+  },
+  {
+    id: '20261214_002_add_qiandao_popmart_elastic_skus',
+    name: 'Add 10 long-cycle high-elasticity Qiandao Pop Mart SKUs and source mappings',
+    run: async (db: any) => {
+      if (!(await migrationTableExists(db, 'categories'))) return;
+      if (!(await migrationTableExists(db, 'objects'))) return;
+      if (!(await migrationTableExists(db, 'variants'))) return;
+
+      const categoryName = '泡泡玛特';
+      const category = await dbGet<{ id: number; name: string }>(
+        db,
+        'SELECT id, name FROM categories WHERE name = ?',
+        [categoryName]
+      );
+      if (!category) return;
+
+      await dbRun(
+        db,
+        'UPDATE categories SET is_archived = 0, archived_at = NULL, updated_at = CURRENT_TIMESTAMP WHERE id = ?',
+        [category.id]
+      );
+
+      const labubu = await dbGet<{ id: number }>(
+        db,
+        'SELECT id FROM objects WHERE category_id = ? AND name = ?',
+        [category.id, 'LABUBU系列']
+      );
+      if (labubu) {
+        await dbRun(
+          db,
+          'UPDATE objects SET is_archived = 0, archived_at = NULL, updated_at = CURRENT_TIMESTAMP WHERE id = ?',
+          [labubu.id]
+        );
+        const placeholder = await dbGet<{ id: number; archived_at?: string | null }>(
+          db,
+          "SELECT id, archived_at FROM variants WHERE object_id = ? AND name = '3.0'",
+          [labubu.id]
+        );
+        if (placeholder) {
+          let mappingHit = 0;
+          if (await migrationTableExists(db, 'source_mappings')) {
+            const mapping = await dbGet<{ total: number }>(
+              db,
+              'SELECT COUNT(*) AS total FROM source_mappings WHERE variant_id = ?',
+              [placeholder.id]
+            );
+            mappingHit = Number(mapping?.total || 0);
+          }
+          let priceHit = 0;
+          if (await migrationTableExists(db, 'price_records')) {
+            const price = await dbGet<{ total: number }>(
+              db,
+              `SELECT COUNT(*) AS total
+                 FROM price_records
+                WHERE category = ?
+                  AND object_name = ?
+                  AND variant = '3.0'`,
+              [categoryName, 'LABUBU系列']
+            );
+            priceHit = Number(price?.total || 0);
+          }
+          if (mappingHit === 0 && priceHit === 0) {
+            await dbRun(
+              db,
+              `UPDATE variants
+               SET is_archived = 1,
+                   archived_at = COALESCE(archived_at, CURRENT_TIMESTAMP),
+                   updated_at = CURRENT_TIMESTAMP
+               WHERE id = ?`,
+              [placeholder.id]
+            );
+          }
+        }
+      }
+
+      const objectNames = ['LABUBU系列', '小野系列', '星星人系列', 'DIMOO', '哭娃'];
+      const items: Array<{
+        objectName: string;
+        variantName: string;
+        spuId: string;
+        externalName: string;
+        query: string;
+        note: string;
+      }> = [
+        {
+          objectName: 'LABUBU系列',
+          variantName: '隐藏款-栗子可可',
+          spuId: '650792849352414269',
+          externalName: '隐藏款-栗子可可',
+          query: '隐藏款-栗子可可',
+          note: '千岛 THE MONSTERS 心动马卡龙 隐藏款-栗子可可搪胶脸毛绒挂件。'
+        },
+        {
+          objectName: 'LABUBU系列',
+          variantName: '隐藏款-经典Hello Kitty',
+          spuId: '972892492565379289',
+          externalName: '隐藏款-经典Hello Kitty',
+          query: '隐藏款-经典Hello Kitty',
+          note: '千岛 THE MONSTERS 隐藏款-经典Hello Kitty。'
+        },
+        {
+          objectName: 'LABUBU系列',
+          variantName: '坐坐南瓜搪胶毛绒挂件',
+          spuId: '770228491772788145',
+          externalName: '坐坐南瓜搪胶毛绒挂件',
+          query: '坐坐南瓜搪胶毛绒挂件',
+          note: '千岛 LABUBU 坐坐南瓜搪胶毛绒挂件吊卡。'
+        },
+        {
+          objectName: '小野系列',
+          variantName: 'Snoopy',
+          spuId: '849231166039970984',
+          externalName: 'Snoopy',
+          query: '小野 Snoopy',
+          note: '千岛 Hirono小野 Snoopy 手办吊卡。'
+        },
+        {
+          objectName: '小野系列',
+          variantName: '小野兔毛绒公仔挂件',
+          spuId: '980690281642872644',
+          externalName: '小野兔毛绒公仔挂件',
+          query: '小野兔毛绒公仔挂件',
+          note: '千岛 Hirono 小野兔毛绒公仔挂件。'
+        },
+        {
+          objectName: '星星人系列',
+          variantName: '信使星搪胶毛绒吊卡',
+          spuId: '1029937858422554983',
+          externalName: '星星人经典系列信使星搪胶毛绒吊卡',
+          query: '星星人经典系列信使星搪胶毛绒吊卡',
+          note: '千岛 星星人经典系列信使星搪胶毛绒吊卡。'
+        },
+        {
+          objectName: 'DIMOO',
+          variantName: '心动特调搪胶毛绒吊卡',
+          spuId: '892367665782359051',
+          externalName: '心动特调搪胶毛绒吊卡',
+          query: '心动特调搪胶毛绒吊卡',
+          note: '千岛 DIMOO 心动特调搪胶毛绒吊卡。'
+        },
+        {
+          objectName: 'DIMOO',
+          variantName: '巴斯光年',
+          spuId: '1016696267016807433',
+          externalName: '巴斯光年',
+          query: 'DIMOO 巴斯光年',
+          note: '千岛 DIMOO 巴斯光年吊卡。'
+        },
+        {
+          objectName: '哭娃',
+          variantName: '初生白',
+          spuId: '939128124711380880',
+          externalName: '初生白',
+          query: '哭娃 初生白',
+          note: '千岛 CRYBABY 哭娃 初生白。'
+        },
+        {
+          objectName: '哭娃',
+          variantName: '毛绒公仔-粉色款',
+          spuId: '887179147720302055',
+          externalName: '毛绒公仔-粉色款',
+          query: 'CRYBABY 毛绒公仔-粉色款',
+          note: '千岛 CRYBABY 哭娃 毛绒公仔-粉色款。'
+        }
+      ];
+
+      const objectCache = new Map<string, { id: number; name: string }>();
+      const ensureObject = async (objectName: string) => {
+        const cached = objectCache.get(objectName);
+        if (cached) return cached;
+        await dbRun(
+          db,
+          'INSERT OR IGNORE INTO objects (category_id, name, created_at, updated_at) VALUES (?, ?, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)',
+          [category.id, objectName]
+        );
+        const object = await dbGet<{ id: number; name: string }>(
+          db,
+          'SELECT id, name FROM objects WHERE category_id = ? AND name = ?',
+          [category.id, objectName]
+        );
+        if (!object) throw new Error(`Failed to ensure object ${objectName}`);
+        await dbRun(
+          db,
+          'UPDATE objects SET is_archived = 0, archived_at = NULL, updated_at = CURRENT_TIMESTAMP WHERE id = ?',
+          [object.id]
+        );
+        objectCache.set(objectName, object);
+        return object;
+      };
+
+      for (const objectName of objectNames) {
+        await ensureObject(objectName);
+      }
+
+      for (const item of items) {
+        const object = await ensureObject(item.objectName);
+        await dbRun(
+          db,
+          'INSERT OR IGNORE INTO variants (object_id, name, created_at, updated_at) VALUES (?, ?, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)',
+          [object.id, item.variantName]
+        );
+        const variant = await dbGet<{ id: number; name: string }>(
+          db,
+          'SELECT id, name FROM variants WHERE object_id = ? AND name = ?',
+          [object.id, item.variantName]
+        );
+        if (!variant) throw new Error(`Failed to ensure variant ${item.objectName}/${item.variantName}`);
+        await dbRun(
+          db,
+          'UPDATE variants SET is_archived = 0, archived_at = NULL, updated_at = CURRENT_TIMESTAMP WHERE id = ?',
+          [variant.id]
+        );
+
+        if (!(await migrationTableExists(db, 'source_mappings'))) continue;
+        const externalMeta = JSON.stringify({ query: item.query, spu_id: item.spuId });
+        await dbRun(
+          db,
+          `INSERT OR IGNORE INTO source_mappings
+             (source_key, source_name, external_key, external_name, external_meta_json,
+              category_id, object_id, variant_id, category_name, object_name, variant_name,
+              status, note)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          [
+            'qiandao_popmart',
+            '千岛泡泡玛特',
+            item.spuId,
+            item.externalName,
+            externalMeta,
+            category.id,
+            object.id,
+            variant.id,
+            category.name,
+            object.name,
+            variant.name,
+            'enabled',
+            item.note
+          ]
+        );
+        await dbRun(
+          db,
+          `UPDATE source_mappings
+           SET source_name = ?,
+               external_name = ?,
+               external_meta_json = ?,
+               category_id = ?,
+               object_id = ?,
+               variant_id = ?,
+               category_name = ?,
+               object_name = ?,
+               variant_name = ?,
+               status = CASE WHEN status = 'disabled' THEN status ELSE 'enabled' END,
+               note = CASE WHEN status = 'disabled' THEN note ELSE ? END,
+               updated_at = CURRENT_TIMESTAMP
+           WHERE source_key = ? AND external_key = ?`,
+          [
+            '千岛泡泡玛特',
+            item.externalName,
+            externalMeta,
+            category.id,
+            object.id,
+            variant.id,
+            category.name,
+            object.name,
+            variant.name,
+            item.note,
+            'qiandao_popmart',
+            item.spuId
+          ]
+        );
+      }
+    }
+  },
+  {
+    id: '20261215_001_focus_active_trading_categories_and_enable_cs2',
+    name: 'Focus 6 core trading categories as active, set 19 others to observe, enable Youpin CS2 task',
+    run: async (db) => {
+      const observeNames = [
+        '苹果手机', '游戏机', '华为', '小米', '电脑', '一加', 'iQOO', '红米',
+        '荣耀', 'VIVO', 'OPPO', '影石', '佳能', '索尼', '电脑硬件', '任天堂',
+        '索尼相机', '符文战场卡牌', '白酒'
+      ];
+      const activeNames = ['贵金属', '纪念币', '纪念钞', '泡泡玛特', '宝可梦', 'CS2饰品'];
+      const observePlaceholders = observeNames.map(() => '?').join(', ');
+      const activePlaceholders = activeNames.map(() => '?').join(', ');
+      await dbRun(
+        db,
+        `UPDATE categories
+         SET tracking_mode = 'observe', updated_at = CURRENT_TIMESTAMP
+         WHERE name IN (${observePlaceholders})`,
+        observeNames
+      );
+      await dbRun(
+        db,
+        `UPDATE categories
+         SET tracking_mode = 'active', is_archived = 0, archived_at = NULL, updated_at = CURRENT_TIMESTAMP
+         WHERE name IN (${activePlaceholders})`,
+        activeNames
+      );
+      if (await migrationTableExists(db, 'task_center_tasks')) {
+        await dbRun(
+          db,
+          `UPDATE task_center_tasks
+           SET enabled = 1, updated_at = CURRENT_TIMESTAMP
+           WHERE task_key = 'youpin_cs2_price_update'`
+        );
+      }
+    }
+  },
+  {
+    id: '20261215_002_add_position_unlock_and_trade_fees',
+    name: 'Add position batch unlock_at/buy_fee and sell_records.sell_fee',
+    run: async (db) => {
+      await ensureMigrationColumn(db, 'position_batches', 'unlock_at', 'TEXT');
+      await ensureMigrationColumn(db, 'position_batches', 'buy_fee', 'REAL NOT NULL DEFAULT 0');
+      await ensureMigrationColumn(db, 'sell_records', 'sell_fee', 'REAL NOT NULL DEFAULT 0');
+    }
   }
 ];
+
+function buildYoupinCs2ExternalMeta(
+  item: YoupinCs2CatalogItem,
+  existingJson?: string | null
+): Record<string, unknown> {
+  let existing: Record<string, unknown> = {};
+  if (existingJson) {
+    try {
+      const parsed = JSON.parse(existingJson);
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+        existing = parsed as Record<string, unknown>;
+      }
+    } catch {
+      existing = {};
+    }
+  }
+  const next: Record<string, unknown> = {
+    ...existing,
+    game_id: 730,
+    kind: item.kind,
+    market_hash_name: item.marketHashName,
+    query: item.query || item.marketHashName
+  };
+  if (item.templateId) {
+    next.template_id = item.templateId;
+  }
+  return next;
+}
+
+async function ensureYoupinCs2CatalogItems(
+  db: any,
+  category: { id: number; name: string }
+): Promise<void> {
+  const objectCache = new Map<string, { id: number; name: string }>();
+  const ensureObject = async (objectName: string) => {
+    const cached = objectCache.get(objectName);
+    if (cached) return cached;
+    await dbRun(
+      db,
+      'INSERT OR IGNORE INTO objects (category_id, name, created_at, updated_at) VALUES (?, ?, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)',
+      [category.id, objectName]
+    );
+    const object = await dbGet<{ id: number; name: string }>(
+      db,
+      'SELECT id, name FROM objects WHERE category_id = ? AND name = ?',
+      [category.id, objectName]
+    );
+    if (!object) throw new Error(`Failed to ensure object ${objectName}`);
+    await dbRun(
+      db,
+      'UPDATE objects SET is_archived = 0, archived_at = NULL, updated_at = CURRENT_TIMESTAMP WHERE id = ?',
+      [object.id]
+    );
+    objectCache.set(objectName, object);
+    return object;
+  };
+
+  for (const item of YOUPIN_CS2_CATALOG) {
+    const object = await ensureObject(item.objectName);
+    await dbRun(
+      db,
+      'INSERT OR IGNORE INTO variants (object_id, name, created_at, updated_at) VALUES (?, ?, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)',
+      [object.id, item.variantName]
+    );
+    const variant = await dbGet<{ id: number; name: string }>(
+      db,
+      'SELECT id, name FROM variants WHERE object_id = ? AND name = ?',
+      [object.id, item.variantName]
+    );
+    if (!variant) throw new Error(`Failed to ensure variant ${item.objectName}/${item.variantName}`);
+    await dbRun(
+      db,
+      'UPDATE variants SET is_archived = 0, archived_at = NULL, updated_at = CURRENT_TIMESTAMP WHERE id = ?',
+      [variant.id]
+    );
+
+    if (!(await migrationTableExists(db, 'source_mappings'))) continue;
+    const mappingNote = `悠悠有品 ${item.marketHashName}。只接该磨损档流通款，不接 StatTrak、纪念版和贴纸唯一件。`;
+    const existing = await dbGet<{ external_meta_json?: string | null }>(
+      db,
+      'SELECT external_meta_json FROM source_mappings WHERE source_key = ? AND external_key = ?',
+      [YOUPIN_CS2_SOURCE_KEY, item.marketHashName]
+    );
+    const externalMeta = JSON.stringify(buildYoupinCs2ExternalMeta(item, existing?.external_meta_json));
+    await dbRun(
+      db,
+      `INSERT OR IGNORE INTO source_mappings
+         (source_key, source_name, external_key, external_name, external_meta_json,
+          category_id, object_id, variant_id, category_name, object_name, variant_name,
+          status, note)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      [
+        YOUPIN_CS2_SOURCE_KEY,
+        YOUPIN_CS2_SOURCE_NAME,
+        item.marketHashName,
+        item.marketHashName,
+        externalMeta,
+        category.id,
+        object.id,
+        variant.id,
+        category.name,
+        object.name,
+        variant.name,
+        'enabled',
+        mappingNote
+      ]
+    );
+    await dbRun(
+      db,
+      `UPDATE source_mappings
+       SET source_name = ?,
+           external_name = ?,
+           external_meta_json = ?,
+           category_id = ?,
+           object_id = ?,
+           variant_id = ?,
+           category_name = ?,
+           object_name = ?,
+           variant_name = ?,
+           status = 'enabled',
+           last_error = NULL,
+           note = ?,
+           updated_at = CURRENT_TIMESTAMP
+       WHERE source_key = ? AND external_key = ?`,
+      [
+        YOUPIN_CS2_SOURCE_NAME,
+        item.marketHashName,
+        externalMeta,
+        category.id,
+        object.id,
+        variant.id,
+        category.name,
+        object.name,
+        variant.name,
+        mappingNote,
+        YOUPIN_CS2_SOURCE_KEY,
+        item.marketHashName
+      ]
+    );
+  }
+}
+
+async function youpinCs2ObjectHasBusinessRefs(
+  db: any,
+  categoryName: string,
+  objectName: string,
+  objectId: number
+): Promise<boolean> {
+  const checks = [
+    { table: 'positions', categoryColumn: 'category_name', objectColumn: 'object_name' },
+    { table: 'ended_positions', categoryColumn: 'category_name', objectColumn: 'object_name' },
+    { table: 'buying_plans', categoryColumn: 'category_name', objectColumn: 'object_name' },
+    { table: 'selling_plans', categoryColumn: 'category_name', objectColumn: 'object_name' },
+    { table: 'annual_plan_items', categoryColumn: 'category', objectColumn: 'object_name' }
+  ];
+  for (const check of checks) {
+    if (!(await migrationTableExists(db, check.table))) continue;
+    const row = await dbGet<{ hit: number }>(
+      db,
+      `SELECT 1 AS hit FROM ${check.table} WHERE ${check.categoryColumn} = ? AND ${check.objectColumn} = ? LIMIT 1`,
+      [categoryName, objectName]
+    );
+    if (row) return true;
+  }
+  if (await migrationTableExists(db, 'watchlist_items')) {
+    const watched = await dbGet<{ hit: number }>(
+      db,
+      'SELECT 1 AS hit FROM watchlist_items WHERE object_id = ? LIMIT 1',
+      [objectId]
+    );
+    if (watched) return true;
+  }
+  return false;
+}
 
 function dbRun(db: any, sql: string, params: any[] = []): Promise<void> {
   return new Promise((resolve, reject) => {

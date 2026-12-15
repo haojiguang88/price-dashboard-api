@@ -30,6 +30,8 @@ const createTestDb = async () => {
       batch_cost REAL NOT NULL,
       remaining_quantity REAL NOT NULL,
       note TEXT,
+      unlock_at TEXT,
+      buy_fee REAL NOT NULL DEFAULT 0,
       created_at TEXT,
       updated_at TEXT,
       FOREIGN KEY (position_id) REFERENCES positions(id) ON DELETE CASCADE
@@ -37,7 +39,8 @@ const createTestDb = async () => {
     CREATE TABLE sell_records (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
       batch_id TEXT,
-      position_id TEXT
+      position_id TEXT,
+      sell_fee REAL NOT NULL DEFAULT 0
     );
     CREATE TABLE audit_logs (
       id TEXT PRIMARY KEY,

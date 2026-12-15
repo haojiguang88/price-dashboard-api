@@ -167,7 +167,9 @@ router.get("/follow-cards", async (req, res) => {
     const db = await getDb();
     
     // 查询所有品类
-    const categories = await db.all("SELECT id, name FROM categories WHERE COALESCE(is_archived, 0) = 0 ORDER BY name ASC");
+    const categories = await db.all(
+      "SELECT id, name, COALESCE(tracking_mode, 'active') AS tracking_mode FROM categories WHERE COALESCE(is_archived, 0) = 0 ORDER BY name ASC"
+    );
     
     const result = [];
     
@@ -258,6 +260,7 @@ router.get("/follow-cards", async (req, res) => {
       result.push({
         category_id: category.id,
         category_name: category.name,
+        tracking_mode: category.tracking_mode || "active",
         updated_at_date: items.length > 0 ? latestDate : "",
         items: items
       });

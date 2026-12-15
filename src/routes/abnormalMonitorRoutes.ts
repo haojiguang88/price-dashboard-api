@@ -79,52 +79,106 @@ const ruleDirectionMap: Record<string, Record<string, string>> = {
   }
 };
 
-// 获取价格记录
-const getPriceRecords = async (db: any, categoryFilter?: { categoryId?: string; categoryName?: string }) => {
-  let query = `
-    SELECT 
-      pr.category as category_name, 
-      pr.object_name, 
-      COALESCE(pr.variant, '') as variant_name, 
-      pr.price as current_price, 
-      pr.date as effective_date
+const DEFAULT_RULE_LOOKBACK = 7;
+const MAX_RULE_LOOKBACK = 90;
+
+const resolvePriceLookback = (rules: Array<{ rule_type?: string; params_json?: string }>) => {
+  let lookback = DEFAULT_RULE_LOOKBACK;
+  let needFullHistory = false;
+  for (const rule of rules) {
+    if (rule.rule_type === 'historical_new_high' || rule.rule_type === 'historical_new_low') {
+      needFullHistory = true;
+    }
+    try {
+      const params = JSON.parse(rule.params_json || '{}');
+      const days = Number(params.days || params.period || 0);
+      if (Number.isFinite(days) && days > lookback) lookback = days;
+    } catch {
+      // keep default lookback
+    }
+  }
+  return {
+    lookback: Math.min(Math.max(lookback, DEFAULT_RULE_LOOKBACK), MAX_RULE_LOOKBACK),
+    needFullHistory
+  };
+};
+
+const groupPriceRecords = (records: any[]) => {
+  const groupedRecords: Record<string, any[]> = {};
+  records.forEach((record: any) => {
+    const key = `${record.category_name}|${record.object_name}|${record.variant_name}`;
+    if (!groupedRecords[key]) groupedRecords[key] = [];
+    groupedRecords[key].push(record);
+  });
+  return groupedRecords;
+};
+
+const getPriceRecords = async (
+  db: any,
+  categoryFilter?: { categoryId?: string; categoryName?: string },
+  lookback?: { lookback: number; needFullHistory: boolean }
+) => {
+  const params: any[] = [];
+  const categoryId = categoryFilter?.categoryId;
+  const categoryName = categoryFilter?.categoryName;
+  let categoryClause = '';
+  if (categoryId) {
+    categoryClause = ' AND c.id = ?';
+    params.push(categoryId);
+  } else if (categoryName) {
+    categoryClause = ' AND c.name = ?';
+    params.push(categoryName);
+  }
+
+  const baseFrom = `
     FROM price_records pr
     LEFT JOIN categories c ON c.name = pr.category
     LEFT JOIN objects o ON o.category_id = c.id AND o.name = pr.object_name
     LEFT JOIN variants v ON v.object_id = o.id AND v.name = COALESCE(pr.variant, '') AND COALESCE(pr.variant, '') <> ''
-    WHERE 1=1
-      AND COALESCE(c.is_archived, 0) = 0
+    WHERE COALESCE(c.is_archived, 0) = 0
       AND COALESCE(c.tracking_mode, 'active') != 'observe'
       AND COALESCE(o.is_archived, 0) = 0
       AND (COALESCE(pr.variant, '') = '' OR COALESCE(v.is_archived, 0) = 0)
+      ${categoryClause}
   `;
-  const params: any[] = [];
-  const categoryId = categoryFilter?.categoryId;
-  const categoryName = categoryFilter?.categoryName;
+  const selectCols = `
+      c.id as category_id,
+      o.id as object_id,
+      v.id as variant_id,
+      pr.category as category_name,
+      pr.object_name,
+      COALESCE(pr.variant, '') as variant_name,
+      pr.price as current_price,
+      pr.date as effective_date
+  `;
 
-  if (categoryId) {
-    query += ' AND c.id = ?';
-    params.push(categoryId);
-  } else if (categoryName) {
-    query += ' AND c.name = ?';
-    params.push(categoryName);
+  if (!lookback?.needFullHistory) {
+    const windowParams = [...params, lookback?.lookback || DEFAULT_RULE_LOOKBACK];
+    const records = await db.all(
+      `WITH ranked AS (
+         SELECT ${selectCols},
+           ROW_NUMBER() OVER (
+             PARTITION BY pr.category, pr.object_name, COALESCE(pr.variant, '')
+             ORDER BY pr.date DESC, pr.created_at DESC, pr.id DESC
+           ) AS rn
+         ${baseFrom}
+       )
+       SELECT category_id, object_id, variant_id, category_name, object_name, variant_name, current_price, effective_date
+       FROM ranked
+       WHERE rn <= ?
+       ORDER BY category_name, object_name, variant_name, rn`,
+      windowParams
+    );
+    return groupPriceRecords(records);
   }
 
-  query += ' ORDER BY pr.category, pr.object_name, pr.variant, pr.date DESC, pr.created_at DESC, pr.id DESC';
-
-  const records = await db.all(query, params);
-  
-  // 按目标分组
-  const groupedRecords: Record<string, any[]> = {};
-  records.forEach((record: any) => {
-    const key = `${record.category_name}|${record.object_name}|${record.variant_name}`;
-    if (!groupedRecords[key]) {
-      groupedRecords[key] = [];
-    }
-    groupedRecords[key].push(record);
-  });
-
-  return groupedRecords;
+  const records = await db.all(
+    `SELECT ${selectCols}
+     ${baseFrom}
+     ORDER BY pr.category, pr.object_name, pr.variant, pr.date DESC, pr.created_at DESC, pr.id DESC`,
+    params
+  );
+  return groupPriceRecords(records);
 };
 
 // 定义规则类型
@@ -143,48 +197,28 @@ interface MonitorRule {
   updated_at: string;
 }
 
-// 获取启用的规则（支持按对象和品类获取）
-const getEnabledRules = async (db: any, categoryId?: string, objectId?: string) => {
-  // 获取全局规则
-  const globalRules = await db.all('SELECT * FROM monitor_rules WHERE status = ? AND scope_type = ?', ['enabled', 'global']);
-  
-  // 获取品类规则
-  const categoryRules = categoryId ? 
-    await db.all('SELECT * FROM monitor_rules WHERE status = ? AND scope_type = ? AND scope_id = ?', ['enabled', 'category', categoryId]) : 
-    [];
-  
-  // 获取对象规则
-  const objectRules = objectId ? 
-    await db.all('SELECT * FROM monitor_rules WHERE status = ? AND scope_type = ? AND scope_id = ?', ['enabled', 'object', objectId]) : 
-    [];
-  
-  // 构建规则映射，按优先级排序：对象规则 > 品类规则 > 全局规则
+const pushRule = (ruleMap: Record<string, MonitorRule[]>, rule: MonitorRule) => {
+  if (!ruleMap[rule.rule_type]) ruleMap[rule.rule_type] = [];
+  ruleMap[rule.rule_type].push(rule);
+};
+
+const buildRuleMap = (
+  allRules: MonitorRule[],
+  categoryId?: string | number | null,
+  objectId?: string | number | null
+) => {
   const ruleMap: Record<string, MonitorRule[]> = {};
-  
-  // 先添加对象规则（优先级最高）
-  objectRules.forEach((rule: MonitorRule) => {
-    if (!ruleMap[rule.rule_type]) {
-      ruleMap[rule.rule_type] = [];
-    }
-    ruleMap[rule.rule_type].push(rule);
-  });
-  
-  // 再添加品类规则（优先级次之）
-  categoryRules.forEach((rule: MonitorRule) => {
-    if (!ruleMap[rule.rule_type]) {
-      ruleMap[rule.rule_type] = [];
-    }
-    ruleMap[rule.rule_type].push(rule);
-  });
-  
-  // 最后添加全局规则（优先级最低）
-  globalRules.forEach((rule: MonitorRule) => {
-    if (!ruleMap[rule.rule_type]) {
-      ruleMap[rule.rule_type] = [];
-    }
-    ruleMap[rule.rule_type].push(rule);
-  });
-  
+  const categoryKey = categoryId == null || categoryId === '' ? '' : String(categoryId);
+  const objectKey = objectId == null || objectId === '' ? '' : String(objectId);
+  for (const rule of allRules) {
+    if (rule.scope_type === 'object' && objectKey && String(rule.scope_id) === objectKey) pushRule(ruleMap, rule);
+  }
+  for (const rule of allRules) {
+    if (rule.scope_type === 'category' && categoryKey && String(rule.scope_id) === categoryKey) pushRule(ruleMap, rule);
+  }
+  for (const rule of allRules) {
+    if (rule.scope_type === 'global') pushRule(ruleMap, rule);
+  }
   return ruleMap;
 };
 
@@ -519,6 +553,7 @@ const getReadKeyVariants = (result: any) => Array.from(new Set([
 ].filter(Boolean)));
 
 export const MAX_ABNORMAL_READ_BATCH = 5000;
+export { resolvePriceLookback, buildRuleMap };
 
 export type AbnormalReadKeyRecord = {
   canonicalReadKey: string;
@@ -595,8 +630,16 @@ export const insertAbnormalMonitorReads = async (db: any, readKeys: unknown[]) =
 };
 
 // 聚合结果
-const aggregateResults = async (db: any, groupedRecords: Record<string, any[]>) => {
+const aggregateResults = async (
+  db: any,
+  groupedRecords: Record<string, any[]>,
+  enabledRules?: MonitorRule[]
+) => {
   const results: any[] = [];
+  const allRules: MonitorRule[] = enabledRules || await db.all(
+    'SELECT * FROM monitor_rules WHERE status = ?',
+    ['enabled']
+  );
 
   for (const key of Object.keys(groupedRecords)) {
     const records = groupedRecords[key];
@@ -604,37 +647,10 @@ const aggregateResults = async (db: any, groupedRecords: Record<string, any[]>) 
 
     const target = records[0];
     const prices = records.map(record => record.current_price);
-
-    // 获取主数据 ID
-    let categoryId = null;
-    let objectId = null;
-    let variantId = null;
-    try {
-      // 查询品类 ID
-      const category = await db.get('SELECT id FROM categories WHERE name = ?', [target.category_name]);
-      if (category) {
-        categoryId = category.id;
-        
-        // 查询对象 ID
-        const object = await db.get('SELECT id FROM objects WHERE category_id = ? AND name = ?', [categoryId, target.object_name]);
-        if (object) {
-          objectId = object.id;
-          
-          // 查询变体 ID（如果有）
-          if (target.variant_name) {
-            const variant = await db.get('SELECT id FROM variants WHERE object_id = ? AND name = ?', [objectId, target.variant_name]);
-            if (variant) {
-              variantId = variant.id;
-            }
-          }
-        }
-      }
-    } catch (error) {
-      console.error('Error getting master data IDs:', error);
-    }
-
-    // 获取启用的规则（按优先级：对象规则 > 品类规则 > 全局规则）
-    const ruleMap = await getEnabledRules(db, categoryId, objectId);
+    const categoryId = target.category_id ?? null;
+    const objectId = target.object_id ?? null;
+    const variantId = target.variant_id ?? null;
+    const ruleMap = buildRuleMap(allRules, categoryId, objectId);
 
     debugAbnormalMonitorLog('Target:', target);
     debugAbnormalMonitorLog('Category ID:', categoryId);
@@ -738,11 +754,13 @@ router.get('/', async (req, res) => {
           : { categoryName: legacyCategory }
         : undefined;
 
-    // 获取价格记录
-    const groupedRecords = await getPriceRecords(db, categoryFilter);
-
-    // 执行规则命中
-    let results = await aggregateResults(db, groupedRecords);
+    const enabledRules: MonitorRule[] = await db.all(
+      'SELECT * FROM monitor_rules WHERE status = ?',
+      ['enabled']
+    );
+    const lookback = resolvePriceLookback(enabledRules);
+    const groupedRecords = await getPriceRecords(db, categoryFilter, lookback);
+    let results = await aggregateResults(db, groupedRecords, enabledRules);
 
     // 过滤已读结果
     if (results.length > 0) {

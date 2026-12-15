@@ -1,12 +1,20 @@
 import express from "express";
 import { randomUUID } from "node:crypto";
 import getDb from "../config/database";
-import { isValidDateOnly } from "../utils/dateValidation";
+import { isValidDateOnly, validateOptionalDateOnlyOrLocalDateTime } from "../utils/dateValidation";
 import { validateActiveMasterTargetByIds, validateActiveMasterTargetByNames } from "../utils/masterData";
+import {
+  calcBatchUnitCost,
+  enrichPositionsWithExitLoop,
+  isBatchLocked,
+  remainingCostSql,
+  tableHasColumn
+} from "../utils/marketBook";
+import type { PositionExitLoopFields } from "../utils/marketBook";
 
 const router = express.Router();
 
-interface PositionInsightRow {
+interface PositionInsightRow extends Partial<PositionExitLoopFields> {
   id: number;
   category_name: string;
   object_name: string;
@@ -25,7 +33,7 @@ interface PositionInsightRow {
   master_archived: boolean;
 }
 
-interface PositionInsightItem extends PositionInsightRow {
+interface PositionInsightItem extends PositionInsightRow, Partial<PositionExitLoopFields> {
   label: string;
   current_value: number | null;
   total_profit: number | null;
@@ -70,11 +78,31 @@ const buildPositionLabel = (item: { category_name: string; object_name: string; 
   return [item.category_name, item.object_name, item.variant_name].filter(Boolean).join(' / ');
 };
 
+const parseOptionalNonNegativeFee = (value: unknown, fallback = 0) => {
+  if (value === undefined || value === null || value === '') {
+    return { ok: true as const, value: fallback };
+  }
+  const numberValue = Number(value);
+  if (!Number.isFinite(numberValue) || numberValue < 0) {
+    return { ok: false as const, message: '费用必须是大于等于 0 的数字' };
+  }
+  return { ok: true as const, value: numberValue };
+};
+
+const parseOptionalUnlockAt = (value: unknown) => {
+  if (value === undefined) return { ok: true as const, omitted: true as const, value: null };
+  const validated = validateOptionalDateOnlyOrLocalDateTime(value, '解锁可售时间');
+  if (!validated.ok) return { ok: false as const, omitted: false as const, message: validated.message, value: null };
+  return { ok: true as const, omitted: false as const, value: validated.value };
+};
+
 const refreshPositionAggregate = async (db: any, positionId: number | string, now = new Date().toISOString()) => {
+  const hasBuyFee = await tableHasColumn(db, 'position_batches', 'buy_fee');
+  const costExpr = hasBuyFee ? remainingCostSql() : 'SUM(batch_price * remaining_quantity)';
   const summary = await db.get(
     `SELECT
        COALESCE(SUM(remaining_quantity), 0) AS total_quantity,
-       COALESCE(SUM(batch_price * remaining_quantity), 0) AS total_cost
+       COALESCE(${costExpr}, 0) AS total_cost
      FROM position_batches
      WHERE position_id = ? AND remaining_quantity > 0`,
     [positionId]
@@ -206,7 +234,24 @@ const compactPositionItem = (item: PositionInsightItem) => ({
   days_since_price_update: item.days_since_price_update,
   first_buy_date: item.first_buy_date,
   last_buy_date: item.last_buy_date,
-  batch_count: item.batch_count
+  batch_count: item.batch_count,
+  sell_fee_rate: item.sell_fee_rate,
+  breakeven_price: item.breakeven_price,
+  bid_price: item.bid_price,
+  bid_qty: item.bid_qty,
+  ask_price: item.ask_price,
+  ask_qty: item.ask_qty,
+  book_date: item.book_date,
+  exit_price_source: item.exit_price_source,
+  gross_exit_price: item.gross_exit_price,
+  net_exit_price: item.net_exit_price,
+  net_exit_value: item.net_exit_value,
+  net_profit: item.net_profit,
+  net_profit_rate: item.net_profit_rate,
+  unlocked_quantity: item.unlocked_quantity,
+  locked_quantity: item.locked_quantity,
+  next_unlock_at: item.next_unlock_at,
+  low_bid_liquidity: item.low_bid_liquidity
 });
 
 const buildPositionInsights = (rows: PositionInsightRow[], referenceLatestDate?: string | null) => {
@@ -413,6 +458,8 @@ const buildPositionInsights = (rows: PositionInsightRow[], referenceLatestDate?:
 router.get("/positions", async (req, res) => {
   try {
     const db = await getDb();
+    const hasBuyFee = await tableHasColumn(db, 'position_batches', 'buy_fee');
+    const costExpr = hasBuyFee ? remainingCostSql('pb') : 'SUM(pb.batch_price * pb.remaining_quantity)';
     const positions = await db.all(`
       SELECT 
         p.id, 
@@ -420,18 +467,19 @@ router.get("/positions", async (req, res) => {
         p.object_name, 
         p.variant_name, 
         SUM(pb.remaining_quantity) as total_quantity, 
-        SUM(pb.batch_price * pb.remaining_quantity) as total_cost, 
+        ${costExpr} as total_cost, 
         CASE WHEN SUM(pb.remaining_quantity) > 0 
-          THEN SUM(pb.batch_price * pb.remaining_quantity) / SUM(pb.remaining_quantity) 
+          THEN ${costExpr} / SUM(pb.remaining_quantity) 
           ELSE 0 
         END as avg_price, 
         pr.price as current_price, 
+        pr.date as latest_price_date, 
         CASE WHEN pr.price IS NOT NULL AND SUM(pb.remaining_quantity) > 0 
-          THEN (pr.price * SUM(pb.remaining_quantity)) - SUM(pb.batch_price * pb.remaining_quantity) 
+          THEN (pr.price * SUM(pb.remaining_quantity)) - ${costExpr} 
           ELSE NULL 
         END as total_profit, 
-        CASE WHEN pr.price IS NOT NULL AND SUM(pb.batch_price * pb.remaining_quantity) > 0 
-          THEN ((pr.price * SUM(pb.remaining_quantity)) - SUM(pb.batch_price * pb.remaining_quantity)) / SUM(pb.batch_price * pb.remaining_quantity) * 100 
+        CASE WHEN pr.price IS NOT NULL AND ${costExpr} > 0 
+          THEN ((pr.price * SUM(pb.remaining_quantity)) - ${costExpr}) / ${costExpr} * 100 
           ELSE NULL 
         END as profit_rate,
         CASE
@@ -475,6 +523,7 @@ router.get("/positions", async (req, res) => {
         p.object_name, 
         p.variant_name, 
         pr.price,
+        pr.date,
         c.id,
         o.id,
         v.id,
@@ -486,7 +535,8 @@ router.get("/positions", async (req, res) => {
       HAVING SUM(pb.remaining_quantity) > 0 
       ORDER BY p.created_at DESC 
     `);
-    res.json({ status: "success", data: positions });
+    const enriched = await enrichPositionsWithExitLoop(db, positions);
+    res.json({ status: "success", data: enriched });
   } catch (error) {
     const errorMessage = error instanceof Error ? error.message : String(error);
     res.status(500).json({ status: "error", message: "获取持仓列表失败", error: errorMessage });
@@ -497,6 +547,8 @@ router.get("/positions", async (req, res) => {
 router.get("/positions/insights", async (req, res) => {
   try {
     const db = await getDb();
+    const hasBuyFee = await tableHasColumn(db, 'position_batches', 'buy_fee');
+    const costExpr = hasBuyFee ? remainingCostSql('pb') : 'SUM(pb.batch_price * pb.remaining_quantity)';
     const [rows, latestPriceRow] = await Promise.all([
       db.all(`
       WITH latest_prices AS (
@@ -534,9 +586,9 @@ router.get("/positions/insights", async (req, res) => {
           p.object_name,
           COALESCE(p.variant_name, '') as variant_name,
           SUM(pb.remaining_quantity) as total_quantity,
-          SUM(pb.batch_price * pb.remaining_quantity) as total_cost,
+          ${costExpr} as total_cost,
           CASE WHEN SUM(pb.remaining_quantity) > 0
-            THEN SUM(pb.batch_price * pb.remaining_quantity) / SUM(pb.remaining_quantity)
+            THEN ${costExpr} / SUM(pb.remaining_quantity)
             ELSE 0
           END as avg_price,
           MIN(pb.batch_date) as first_buy_date,
@@ -574,7 +626,7 @@ router.get("/positions/insights", async (req, res) => {
       db.get('SELECT MAX(date) as latest_date FROM price_records')
     ]);
 
-    const normalizedRows: PositionInsightRow[] = rows.map((row: any) => ({
+    const normalizedRows: PositionInsightRow[] = (await enrichPositionsWithExitLoop(db, rows)).map((row: any) => ({
       id: Number(row.id),
       category_name: String(row.category_name || ''),
       object_name: String(row.object_name || ''),
@@ -590,7 +642,24 @@ router.get("/positions/insights", async (req, res) => {
       batch_count: Number(row.batch_count) || 0,
       category_id: row.category_id === null || row.category_id === undefined ? null : Number(row.category_id),
       object_id: row.object_id === null || row.object_id === undefined ? null : Number(row.object_id),
-      variant_id: row.variant_id === null || row.variant_id === undefined ? null : Number(row.variant_id)
+      variant_id: row.variant_id === null || row.variant_id === undefined ? null : Number(row.variant_id),
+      sell_fee_rate: row.sell_fee_rate,
+      breakeven_price: row.breakeven_price,
+      bid_price: row.bid_price ?? null,
+      bid_qty: row.bid_qty ?? null,
+      ask_price: row.ask_price ?? null,
+      ask_qty: row.ask_qty ?? null,
+      book_date: row.book_date ?? null,
+      exit_price_source: row.exit_price_source,
+      gross_exit_price: row.gross_exit_price ?? null,
+      net_exit_price: row.net_exit_price ?? null,
+      net_exit_value: row.net_exit_value ?? null,
+      net_profit: row.net_profit ?? null,
+      net_profit_rate: row.net_profit_rate ?? null,
+      unlocked_quantity: row.unlocked_quantity,
+      locked_quantity: row.locked_quantity,
+      next_unlock_at: row.next_unlock_at ?? null,
+      low_bid_liquidity: row.low_bid_liquidity
     }));
 
     res.json({ status: "success", data: buildPositionInsights(normalizedRows, latestPriceRow?.latest_date || null) });
@@ -612,16 +681,30 @@ router.get("/positions/:id/batches", async (req, res) => {
       return res.status(404).json({ status: "error", message: "仓位不存在" });
     }
     
-    // 获取该仓位的所有批次，按 batch_date 升序
+    const hasUnlockAt = await tableHasColumn(db, 'position_batches', 'unlock_at');
+    const hasBuyFee = await tableHasColumn(db, 'position_batches', 'buy_fee');
+    const extraColumns = [
+      hasUnlockAt ? 'unlock_at' : null,
+      hasBuyFee ? 'buy_fee' : null
+    ].filter(Boolean).join(', ');
+
     const batches = await db.all(
-      `SELECT id, source_id, position_id, batch_date, batch_price, batch_quantity, batch_cost, remaining_quantity, note, created_at, updated_at 
+      `SELECT id, source_id, position_id, batch_date, batch_price, batch_quantity, batch_cost, remaining_quantity, note, created_at, updated_at${extraColumns ? `, ${extraColumns}` : ''}
        FROM position_batches 
        WHERE position_id = ? 
        ORDER BY batch_date ASC`,
       [id]
     );
+
+    const now = new Date();
+    const mapped = batches.map((batch: any) => ({
+      ...batch,
+      unlock_at: hasUnlockAt ? (batch.unlock_at || null) : null,
+      buy_fee: hasBuyFee ? toFiniteNumber(batch.buy_fee, 0) : 0,
+      is_locked: hasUnlockAt ? isBatchLocked(batch.unlock_at, now) : false
+    }));
     
-    res.json({ status: "success", data: batches });
+    res.json({ status: "success", data: mapped });
   } catch (error) {
     const errorMessage = error instanceof Error ? error.message : String(error);
     res.status(500).json({ status: "error", message: "获取批次列表失败", error: errorMessage });
@@ -649,7 +732,7 @@ router.get("/position-batches", async (req, res) => {
 router.post("/position-batches", async (req, res) => {
   try {
     const db = await getDb();
-    const { category_name, object_name, variant_name, category_id, object_id, variant_id, batch_price, batch_quantity, batch_date, note } = req.body;
+    const { category_name, object_name, variant_name, category_id, object_id, variant_id, batch_price, batch_quantity, batch_date, note, unlock_at, buy_fee } = req.body;
     
     // 校验价格是否为正数
     if (typeof batch_price !== 'number' || !Number.isFinite(batch_price) || batch_price <= 0) {
@@ -699,8 +782,16 @@ router.post("/position-batches", async (req, res) => {
       return res.status(400).json({ status: "error", message: "批次日期格式错误" });
     }
 
-    // 计算批次成本
-    const batch_cost = batch_price * normalizedBatchQuantity;
+    const parsedUnlockAt = parseOptionalUnlockAt(unlock_at);
+    if (!parsedUnlockAt.ok) {
+      return res.status(400).json({ status: "error", message: parsedUnlockAt.message });
+    }
+    const parsedBuyFee = parseOptionalNonNegativeFee(buy_fee, 0);
+    if (!parsedBuyFee.ok) {
+      return res.status(400).json({ status: "error", message: parsedBuyFee.message });
+    }
+
+    const batch_cost = batch_price * normalizedBatchQuantity + parsedBuyFee.value;
     
     // 开始事务
     await db.run("BEGIN TRANSACTION");
@@ -725,8 +816,8 @@ router.post("/position-batches", async (req, res) => {
       // 插入批次记录，确保 remaining_quantity 初始等于 batch_quantity
       const now = new Date().toISOString();
       const batchResult = await db.run(
-        "INSERT INTO position_batches (position_id, batch_price, batch_quantity, batch_cost, remaining_quantity, batch_date, note, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
-        [position.id, batch_price, normalizedBatchQuantity, batch_cost, normalizedBatchQuantity, String(batch_date).trim(), note, now, now]
+        "INSERT INTO position_batches (position_id, batch_price, batch_quantity, batch_cost, remaining_quantity, batch_date, note, unlock_at, buy_fee, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        [position.id, batch_price, normalizedBatchQuantity, batch_cost, normalizedBatchQuantity, String(batch_date).trim(), note, parsedUnlockAt.value, parsedBuyFee.value, now, now]
       );
       await refreshPositionAggregate(db, position.id, now);
       
@@ -757,7 +848,7 @@ router.put("/position-batches/:id", async (req, res) => {
   try {
     const db = await getDb();
     const { id } = req.params;
-    const { batch_price, batch_quantity, batch_date, note } = req.body;
+    const { batch_price, batch_quantity, batch_date, note, unlock_at, buy_fee } = req.body;
     
     // 检查批次是否存在
     const existingBatch = await db.get("SELECT * FROM position_batches WHERE id = ?", [id]);
@@ -791,31 +882,51 @@ router.put("/position-batches/:id", async (req, res) => {
         return res.status(400).json({ status: "error", message: "批次日期格式错误" });
       }
     }
+
+    const parsedUnlockAt = parseOptionalUnlockAt(unlock_at);
+    if (!parsedUnlockAt.ok) {
+      return res.status(400).json({ status: "error", message: parsedUnlockAt.message });
+    }
+    const parsedBuyFee = parseOptionalNonNegativeFee(
+      buy_fee,
+      toFiniteNumber(existingBatch.buy_fee, 0)
+    );
+    if (!parsedBuyFee.ok) {
+      return res.status(400).json({ status: "error", message: parsedBuyFee.message });
+    }
     
     // 开始事务
     await db.run("BEGIN TRANSACTION");
     
     try {
       if (hasSellRecords && hasSellRecords.count > 0) {
-        // 更新批次记录（只更新 note）
         const now = new Date().toISOString();
-        await db.run(
-          "UPDATE position_batches SET note = ?, updated_at = ? WHERE id = ?",
-          [String(note), now, id]
-        );
+        if (parsedUnlockAt.omitted) {
+          await db.run(
+            "UPDATE position_batches SET note = ?, updated_at = ? WHERE id = ?",
+            [String(note), now, id]
+          );
+        } else {
+          await db.run(
+            "UPDATE position_batches SET note = ?, unlock_at = ?, updated_at = ? WHERE id = ?",
+            [String(note), parsedUnlockAt.value, now, id]
+          );
+        }
       } else {
-        // 计算批次成本
         const normalizedBatchQuantity = parseQuantityInput(batch_quantity);
         if (normalizedBatchQuantity === null) {
           throw new Error("批次数量必须大于 0，最多保留 2 位小数");
         }
-        const batch_cost = batch_price * normalizedBatchQuantity;
+        const nextBuyFee = parsedBuyFee.value;
+        const batch_cost = batch_price * normalizedBatchQuantity + nextBuyFee;
+        const nextUnlockAt = parsedUnlockAt.omitted
+          ? (existingBatch.unlock_at ?? null)
+          : parsedUnlockAt.value;
         
-        // 更新批次记录
         const now = new Date().toISOString();
         await db.run(
-          "UPDATE position_batches SET batch_price = ?, batch_quantity = ?, batch_cost = ?, remaining_quantity = ?, batch_date = ?, note = ?, updated_at = ? WHERE id = ?",
-          [batch_price, normalizedBatchQuantity, batch_cost, normalizedBatchQuantity, String(batch_date).trim(), note, now, id]
+          "UPDATE position_batches SET batch_price = ?, batch_quantity = ?, batch_cost = ?, remaining_quantity = ?, batch_date = ?, note = ?, unlock_at = ?, buy_fee = ?, updated_at = ? WHERE id = ?",
+          [batch_price, normalizedBatchQuantity, batch_cost, normalizedBatchQuantity, String(batch_date).trim(), note, nextUnlockAt, nextBuyFee, now, id]
         );
         await refreshPositionAggregate(db, existingBatch.position_id, now);
       }
@@ -894,9 +1005,13 @@ router.post("/position-batches/:id/copy", async (req, res) => {
     try {
       // 插入新批次记录，确保 remaining_quantity 初始等于 batch_quantity
       const now = new Date().toISOString();
+      const copiedBuyFee = toFiniteNumber(existingBatch.buy_fee, 0);
+      const copiedQuantity = toFiniteNumber(existingBatch.batch_quantity, 0);
+      const copiedPrice = toFiniteNumber(existingBatch.batch_price, 0);
+      const copiedCost = copiedPrice * copiedQuantity + copiedBuyFee;
       const batchResult = await db.run(
-        "INSERT INTO position_batches (position_id, batch_price, batch_quantity, batch_cost, remaining_quantity, batch_date, note, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
-        [existingBatch.position_id, existingBatch.batch_price, existingBatch.batch_quantity, existingBatch.batch_cost, existingBatch.batch_quantity, existingBatch.batch_date, existingBatch.note, now, now]
+        "INSERT INTO position_batches (position_id, batch_price, batch_quantity, batch_cost, remaining_quantity, batch_date, note, unlock_at, buy_fee, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        [existingBatch.position_id, copiedPrice, copiedQuantity, copiedCost, copiedQuantity, existingBatch.batch_date, existingBatch.note, existingBatch.unlock_at || null, copiedBuyFee, now, now]
       );
       await refreshPositionAggregate(db, existingBatch.position_id, now);
       
@@ -920,7 +1035,7 @@ router.post("/positions/:id/sell", async (req, res) => {
   try {
     const db = await getDb();
     const { id } = req.params;
-    const { batch_id, quantity, price, sell_date, note } = req.body;
+    const { batch_id, quantity, price, sell_date, note, sell_fee } = req.body;
     
     // 校验参数
     if (!batch_id || !quantity || price === undefined || price === null || !sell_date) {
@@ -939,6 +1054,11 @@ router.post("/positions/:id/sell", async (req, res) => {
 
     if (!isValidDateOnly(String(sell_date).trim())) {
       return res.status(400).json({ status: "error", message: "卖出日期格式错误" });
+    }
+
+    const parsedSellFee = parseOptionalNonNegativeFee(sell_fee, 0);
+    if (!parsedSellFee.ok) {
+      return res.status(400).json({ status: "error", message: parsedSellFee.message });
     }
     
     // 开始事务
@@ -963,16 +1083,19 @@ router.post("/positions/:id/sell", async (req, res) => {
         throw new Error("仓位不存在");
       }
       
-      // 计算卖出金额、成本和利润
       const sell_amount = normalizedSellQuantity * price;
-      const sell_cost = normalizedSellQuantity * batch.batch_price;
-      const profit = sell_amount - sell_cost;
+      const unitCost = calcBatchUnitCost(
+        toFiniteNumber(batch.batch_price, 0),
+        toFiniteNumber(batch.batch_quantity, 0),
+        toFiniteNumber(batch.buy_fee, 0)
+      );
+      const sell_cost = normalizedSellQuantity * unitCost;
+      const profit = sell_amount - parsedSellFee.value - sell_cost;
       
-      // 创建卖出记录
       const now = new Date().toISOString();
       await db.run(
-        "INSERT INTO sell_records (category_name, object_name, variant_name, quantity, price, amount, cost, profit, sell_date, buy_date, batch_id, position_id, note, ended_position_id, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-        [position.category_name, position.object_name, position.variant_name, normalizedSellQuantity, price, sell_amount, sell_cost, profit, String(sell_date).trim(), batch.batch_date, batch_id, id, note, null, now, now]
+        "INSERT INTO sell_records (category_name, object_name, variant_name, quantity, price, amount, cost, profit, sell_fee, sell_date, buy_date, batch_id, position_id, note, ended_position_id, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        [position.category_name, position.object_name, position.variant_name, normalizedSellQuantity, price, sell_amount, sell_cost, profit, parsedSellFee.value, String(sell_date).trim(), batch.batch_date, batch_id, id, note, null, now, now]
       );
       
       // 扣减批次剩余数量
@@ -1083,6 +1206,7 @@ router.post("/positions/:id/sell", async (req, res) => {
           sell_date,
           sell_amount,
           sell_cost,
+          sell_fee: parsedSellFee.value,
           profit
         }
       });

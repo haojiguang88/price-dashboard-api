@@ -1,5 +1,7 @@
 import express, { Request, Response as ExpressResponse } from 'express';
 import { execFile } from 'child_process';
+import fs from 'fs';
+import os from 'os';
 import path from 'path';
 import getDb, { getDatabasePath } from '../config/database';
 import { inferTaskWorkspace, resolveDomainForWorkspace, type WorkspaceKey } from '../utils/workspace';
@@ -205,9 +207,82 @@ async function expireSupersededScheduledRuns(db: any, task: TaskRow, now = new D
   }
 }
 
+function qiandaoLockPaths() {
+  const paths: string[] = [];
+  const envDir = String(process.env.QIANGDAO_GOCLIENT_DIR || '').trim();
+  if (envDir) paths.push(path.join(envDir, '.qd_daily.lock'));
+  paths.push(path.join(process.cwd(), 'runtime/qiandao-goclient/.qd_daily.lock'));
+  paths.push(path.join(os.homedir(), 'qiandao-app/goclient/.qd_daily.lock'));
+  return paths;
+}
+
+function isProcessAlive(pid: number) {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code === 'EPERM';
+  }
+}
+
+function readQiandaoCollectorPid() {
+  for (const lockPath of qiandaoLockPaths()) {
+    try {
+      if (!fs.existsSync(lockPath)) continue;
+      const pid = Number(fs.readFileSync(lockPath, 'utf8').trim());
+      if (!Number.isInteger(pid) || pid <= 0) continue;
+      if (isProcessAlive(pid)) return pid;
+    } catch {
+      // missing or unreadable lock is treated as not running
+    }
+  }
+  return null;
+}
+
+function formatRunningTaskMessage(task: Pick<TaskRow, 'name' | 'task_key'>, startedAt: string, kind: 'manual' | 'schedule') {
+  const start = formatChinaDateTime(startedAt);
+  const name = task.name || task.task_key;
+  if (kind === 'manual') {
+    return `${name}正在执行，本次未重复启动。开始时间：${start}`;
+  }
+  return `${name}正在执行，本轮定时跳过，避免重复启动。开始时间：${start}`;
+}
+
+async function reconcileDetachedQiandaoRuns(db: any, now = new Date()) {
+  const runtimeWorkspace = getRuntimeTaskWorkspaceScope();
+  const running = await db.get(
+    `SELECT id, task_id, started_at
+     FROM task_center_runs
+     WHERE task_key = 'qiandao_goclient_daily' AND status = 'running' AND workspace = ?
+     ORDER BY datetime(REPLACE(started_at, 'T', ' ')) DESC, id DESC
+     LIMIT 1`,
+    [runtimeWorkspace]
+  );
+  if (!running) return;
+  if (readQiandaoCollectorPid()) return;
+  const startedMs = new Date(running.started_at).getTime();
+  if (!Number.isFinite(startedMs) || now.getTime() - startedMs < 20 * 1000) return;
+  const finishedAt = now.toISOString();
+  const message = '千岛采集进程已结束。后端重启后无法回收这次的任务回执，请看今日求购是否已写入；没写入再手动执行。';
+  await db.run(
+    `UPDATE task_center_runs
+     SET status = 'skipped', message = ?, finished_at = ?
+     WHERE id = ? AND status = 'running'`,
+    [message, finishedAt, running.id]
+  );
+  await db.run(
+    `UPDATE task_center_tasks
+     SET last_status = 'skipped', last_message = ?, last_run_at = ?, updated_at = ?
+     WHERE task_key = 'qiandao_goclient_daily' AND workspace = ?`,
+    [message, finishedAt, finishedAt, runtimeWorkspace]
+  );
+}
+
 export async function cleanupOrphanedTaskRunsOnStartup() {
   const db = await getDb();
   const runtimeWorkspace = getRuntimeTaskWorkspaceScope();
+  await reconcileDetachedQiandaoRuns(db);
+  const qiandaoPid = readQiandaoCollectorPid();
   const rows = await db.all(
     `SELECT id, task_key
      FROM task_center_runs
@@ -219,17 +294,22 @@ export async function cleanupOrphanedTaskRunsOnStartup() {
   if (rows.length === 0) return;
 
   const now = new Date().toISOString();
-  const message = '后端重启时检测到孤儿运行记录，已自动标记为失败；需要重新手动执行或等待下一次定时任务。';
+  const message = '后端重启时检测到上一轮任务记录还在。采集如果仍在跑，请等它结束，不要再点一次。';
+  let cleaned = 0;
   for (const row of rows) {
+    if (row.task_key === 'qiandao_goclient_daily' && qiandaoPid) {
+      console.warn(`[task-center] qiandao collector pid ${qiandaoPid} still alive, leaving run ${row.id} running`);
+      continue;
+    }
     await db.run(
       `UPDATE task_center_runs
-       SET status = 'error', message = ?, finished_at = ?
+       SET status = 'skipped', message = ?, finished_at = ?
        WHERE id = ? AND status = 'running'`,
       [message, now, row.id]
     );
     await db.run(
       `UPDATE task_center_tasks
-       SET last_status = 'error',
+       SET last_status = 'skipped',
            last_message = ?,
            last_run_at = ?,
            updated_at = ?
@@ -237,8 +317,11 @@ export async function cleanupOrphanedTaskRunsOnStartup() {
        AND workspace = ?`,
       [message, now, now, row.task_key, runtimeWorkspace]
     );
+    cleaned += 1;
   }
-  console.warn(`[task-center] cleaned ${rows.length} orphaned business task run(s) after backend startup`);
+  if (cleaned > 0) {
+    console.warn(`[task-center] cleaned ${cleaned} orphaned business task run(s) after backend startup`);
+  }
 }
 
 async function getScheduledTaskRunningReason(db: any, task: TaskRow, now = new Date()) {
@@ -253,7 +336,7 @@ async function getScheduledTaskRunningReason(db: any, task: TaskRow, now = new D
     [task.task_key, taskWorkspace]
   );
   if (!running) return null;
-  return `${task.name || task.task_key}正在执行，本轮定时跳过，避免重复启动。开始时间：${formatChinaDateTime(running.started_at)}`;
+  return formatRunningTaskMessage(task, running.started_at, 'schedule');
 }
 
 function getTaskPython(config?: any) {
@@ -649,12 +732,49 @@ async function runPopMartPriceUpdate(config: any, timeoutMs: number, taskName: s
   };
 }
 
+async function runYoupinCs2PriceUpdate(config: any, timeoutMs: number, taskName: string): Promise<BusinessTaskRunResult> {
+  const args = [
+    '--db',
+    getDatabasePath(),
+    '--category',
+    String(config.category || 'CS2饰品'),
+    '--source-name',
+    getTaskSourceName(config, '悠悠有品')
+  ];
+  if (config.date) args.push('--date', String(config.date));
+  if (config.limit != null && config.limit !== '') args.push('--limit', String(config.limit));
+  if (config.interval != null && config.interval !== '') args.push('--interval', String(config.interval));
+  if (config.dry_run) args.push('--dry-run');
+  const parsed = await runPythonJsonScript(
+    config,
+    'youpin_cs2.py',
+    args,
+    '悠悠 CS2 价格更新失败',
+    timeoutMs,
+    taskName
+  );
+  const unmappedText = Array.isArray(parsed.unmapped_enabled_objects) && parsed.unmapped_enabled_objects.length > 0
+    ? `；待确认映射 ${parsed.unmapped_enabled_objects.join('、')}`
+    : '';
+  return {
+    message: `${parsed.message || '悠悠 CS2 价格更新完成'}${unmappedText}`,
+    data: parsed,
+    status: getTaskCompletionStatus(parsed)
+  };
+}
+
 async function runQiandaoGoclientDaily(config: any, timeoutMs: number, taskName: string): Promise<BusinessTaskRunResult> {
   const args = ['--db', getDatabasePath()];
   if (config.goclient_dir) args.push('--goclient-dir', String(config.goclient_dir));
   if (config.date) args.push('--date', String(config.date));
   if (config.skip_fetch) args.push('--skip-fetch');
   if (config.dry_run) args.push('--dry-run');
+  if (config.sync_prod === true || config.sync_prod === 1 || config.sync_prod === '1') {
+    args.push('--sync-prod');
+  }
+  if (config.sync_prod === false || config.sync_prod === 0 || config.sync_prod === '0') {
+    args.push('--no-sync-prod');
+  }
   args.push('--timeout-sec', String(Math.max(60, Math.floor(timeoutMs / 1000) - 30)));
   const parsed = await runPythonJsonScript(
     config,
@@ -791,6 +911,24 @@ async function runLongchaoPriceUpdate(config: any, timeoutMs: number, taskName: 
   };
 }
 
+async function runDaxiangYuejiuPriceUpdate(config: any, timeoutMs: number, taskName: string): Promise<BusinessTaskRunResult> {
+  const args = ['--db', getDatabasePath()];
+  if (config.dry_run) args.push('--dry-run');
+  if (config.fixture) args.push('--fixture', String(config.fixture));
+  if (config.backfill) args.push('--backfill');
+  if (config.snapshot_id) args.push('--snapshot-id', String(config.snapshot_id));
+  if (config.since) args.push('--since', String(config.since));
+  if (config.until) args.push('--until', String(config.until));
+  if (config.limit != null && config.limit !== '') args.push('--limit', String(config.limit));
+  if (config.sleep != null && config.sleep !== '') args.push('--sleep', String(config.sleep));
+  const parsed = await runPythonJsonScript(config, 'daxiang_yuejiu.py', args, '大象悦酒白酒行情更新失败', timeoutMs, taskName);
+  return {
+    message: parsed.message || '大象悦酒白酒行情更新完成',
+    data: parsed,
+    status: getTaskCompletionStatus(parsed)
+  };
+}
+
 async function runCshrichElectronicsUpdate(
   config: any,
   timeoutMs: number,
@@ -844,6 +982,9 @@ async function runBusinessTask(task: TaskRow, config: any, timeoutMs: number): P
   if (task.task_type === 'qiandao_goclient_daily' || task.task_key === 'qiandao_goclient_daily') {
     return runQiandaoGoclientDaily(config, timeoutMs, taskName);
   }
+  if (task.task_type === 'youpin_cs2_price_update' || task.task_key === 'youpin_cs2_price_update') {
+    return runYoupinCs2PriceUpdate(config, timeoutMs, taskName);
+  }
   if (task.task_type === 'bjhq_daily_checkin' || task.task_key === 'bjhq_daily_checkin') {
     return runBjhqCheckin(config, timeoutMs, taskName);
   }
@@ -868,21 +1009,48 @@ async function runBusinessTask(task: TaskRow, config: any, timeoutMs: number): P
   if (task.task_type === 'daxiang_yuejiu_price_update' || task.task_key === 'daxiang_yuejiu_price_update') {
     return runDaxiangYuejiuPriceUpdate(config, timeoutMs, taskName);
   }
+  if (task.task_type === 'opinion_source_collect' || task.task_key === 'opinion_shuijing_collect') {
+    return runOpinionSourceCollect(config, timeoutMs, taskName);
+  }
   throw new Error(`生意任务执行器未接入：${task.task_key} / ${task.task_type}`);
 }
 
-async function runDaxiangYuejiuPriceUpdate(config: any, timeoutMs: number, taskName: string): Promise<BusinessTaskRunResult> {
-  const args = ['--db', getDatabasePath()];
-  if (config.dry_run) args.push('--dry-run');
-  if (config.fixture) args.push('--fixture', String(config.fixture));
-  const parsed = await runPythonJsonScript(config, 'daxiang_yuejiu.py', args, '大象悦酒白酒行情更新失败', timeoutMs, taskName);
+async function runOpinionSourceCollect(config: any, timeoutMs: number, taskName: string): Promise<BusinessTaskRunResult> {
+  const scriptPath = path.join(__dirname, '../../scripts/business/collect_shuijing_opinion.ts');
+  const tsxCli = path.join(__dirname, '../../node_modules/tsx/dist/cli.mjs');
+  const apiBase = String(config.api_base || process.env.OPINION_INGEST_API || 'http://127.0.0.1:3001/api');
+  let stdout = '';
+  let stderr = '';
+  try {
+    const result = await runExecFileWithTimeout(process.execPath, [
+      tsxCli,
+      scriptPath,
+      '--once',
+      '--api',
+      apiBase
+    ], timeoutMs);
+    stdout = result.stdout;
+    stderr = result.stderr;
+  } catch (error) {
+    const taskError = error as ExecFileTaskError;
+    if (taskError.timedOut) {
+      throw new Error(`任务执行超过等待上限 ${formatDurationMs(timeoutMs)}，已终止观点采集：${taskName}`);
+    }
+    throw new Error(String(taskError.stderr || taskError.stdout || taskError.message || '水镜观点采集失败'));
+  }
+  const lines = stdout.trim().split('\n').filter(Boolean);
+  let parsed: any;
+  try {
+    parsed = JSON.parse(lines[lines.length - 1] || '{}');
+  } catch {
+    throw new Error(`水镜观点采集未返回有效JSON${stderr ? `；${stderr}` : ''}`);
+  }
   return {
-    message: parsed.message || '大象悦酒白酒行情更新完成',
+    message: parsed.message || '水镜观点采集完成',
     data: parsed,
     status: getTaskCompletionStatus(parsed)
   };
 }
-
 
 async function executeTask(task: TaskRow, triggerType: 'manual' | 'schedule') {
   const db = await getDb();
@@ -898,10 +1066,13 @@ async function executeTask(task: TaskRow, triggerType: 'manual' | 'schedule') {
   );
   if (existingRunning) {
     return {
-      success: false,
+      success: true,
       code: 'RUNNING_TASK_EXISTS',
-      message: `${task.name || task.task_key}正在执行，本次启动被拦截，避免重复任务。开始时间：${formatChinaDateTime(existingRunning.started_at)}`,
+      status: 'skipped',
+      message: formatRunningTaskMessage(task, existingRunning.started_at, triggerType),
       data: {
+        skipped: true,
+        already_running: true,
         running_run_id: existingRunning.id,
         started_at: existingRunning.started_at
       }
@@ -989,6 +1160,7 @@ export async function runTaskCenterSchedulerTick() {
        ORDER BY schedule_time ASC, priority ASC, id ASC`
     );
     const now = new Date();
+    await reconcileDetachedQiandaoRuns(db, now);
     for (const task of tasks.filter(task => isTaskInRuntimeWorkspace(task, runtimeWorkspace))) {
       if (!isDue(task, now)) continue;
       const runningReason = await getScheduledTaskRunningReason(db, task, now);
@@ -1067,13 +1239,33 @@ export const createTaskCenterRoutes = (
       const db = await getDb();
       const task = await taskCenterService.getTaskCenterTask(String(req.params.id));
 
-      const runningReason = await getScheduledTaskRunningReason(db, task, new Date());
-      if (runningReason) {
-        return res.status(409).json({ success: false, message: runningReason });
+      await expireSupersededScheduledRuns(db, task);
+      await reconcileDetachedQiandaoRuns(db);
+      const running = await db.get(
+        `SELECT id, started_at
+         FROM task_center_runs
+         WHERE task_key = ? AND status = 'running' AND workspace = ?
+         ORDER BY datetime(REPLACE(started_at, 'T', ' ')) DESC, id DESC
+         LIMIT 1`,
+        [task.task_key, inferTaskWorkspace(task)]
+      );
+      if (running) {
+        return res.status(200).json({
+          success: true,
+          status: 'skipped',
+          code: 'RUNNING_TASK_EXISTS',
+          message: formatRunningTaskMessage(task, running.started_at, 'manual'),
+          data: {
+            skipped: true,
+            already_running: true,
+            running_run_id: running.id,
+            started_at: running.started_at
+          }
+        });
       }
 
       const result = await executeTask(task, 'manual');
-      const statusCode = result.success ? 200 : 'code' in result && result.code === 'RUNNING_TASK_EXISTS' ? 409 : 500;
+      const statusCode = result.success ? 200 : 500;
       res.status(statusCode).json(result);
     } catch (error) {
       res.status(getWorkspaceCenterStatusCode(error)).json({ success: false, message: `执行任务失败: ${(error as Error).message}` });

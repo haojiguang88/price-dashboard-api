@@ -37,7 +37,7 @@ test("seeds 白酒 as category, brand objects, product variants, 大象悦酒 ma
       [ELEPHANT_WINE_CATEGORY_NAME]
     );
     assert.ok(category);
-    assert.equal(category.tracking_mode, "active");
+    assert.equal(category.tracking_mode, "observe");
     assert.equal(Number(category.is_archived), 0);
 
     const objectRows = await db.all(
@@ -74,7 +74,7 @@ test("seeds 白酒 as category, brand objects, product variants, 大象悦酒 ma
         WHERE c.name = ?`,
       [ELEPHANT_WINE_CATEGORY_NAME]
     );
-    assert.equal(Number(variantTotal.total), ELEPHANT_WINE_CATALOG.length);
+    assert.equal(Number(variantTotal.total), ELEPHANT_WINE_CATALOG.length + 1);
     assert.equal(ELEPHANT_WINE_CATALOG.length, 133);
 
     const maotai = await db.get(
@@ -87,8 +87,28 @@ test("seeds 白酒 as category, brand objects, product variants, 大象悦酒 ma
       `SELECT name FROM variants WHERE object_id = ? ORDER BY name`,
       [maotai.id]
     );
-    assert.equal(maotaiVariants.length, 13);
+    assert.equal(maotaiVariants.length, 14);
     assert.ok(maotaiVariants.some((row: { name: string }) => row.name === "蛇年茅台原件"));
+    assert.ok(maotaiVariants.some((row: { name: string }) => row.name === "蛇年茅台单瓶"));
+
+    const snakeBottle = await db.get(
+      `SELECT price FROM price_records
+        WHERE date = ? AND category = ? AND object_name = '茅台' AND variant = '蛇年茅台单瓶'`,
+      [ELEPHANT_WINE_SNAPSHOT_DATE, ELEPHANT_WINE_CATEGORY_NAME]
+    );
+    assert.equal(Number(snakeBottle?.price), 2000);
+    const snakeCase = await db.get(
+      `SELECT price FROM price_records
+        WHERE date = ? AND category = ? AND object_name = '茅台' AND variant = '蛇年茅台原件'`,
+      [ELEPHANT_WINE_SNAPSHOT_DATE, ELEPHANT_WINE_CATEGORY_NAME]
+    );
+    assert.equal(snakeCase, undefined);
+
+    const snakeMapping = await db.get(
+      `SELECT variant_name FROM source_mappings WHERE source_key = ? AND external_key = '252'`,
+      [ELEPHANT_WINE_SOURCE_KEY]
+    );
+    assert.equal(snakeMapping.variant_name, "蛇年茅台原件");
 
     const fenjiu = await db.get(
       `SELECT o.id FROM objects o

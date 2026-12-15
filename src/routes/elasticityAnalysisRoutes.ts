@@ -1,10 +1,14 @@
 import express from 'express';
 import getDb from '../config/database';
+import { getCategorySellFeeRate } from '../constants/tradingFeePolicy';
 
 const router = express.Router();
 
 const DUAL_SCORE_MODEL_VERSION = 'dual-score-v6';
 const ABSOLUTE_ELASTICITY_REFERENCE_RATE = 30;
+
+export const DEFAULT_ELASTICITY_SIDEWAYS_MODE = 'percent';
+export const DEFAULT_ELASTICITY_SIDEWAYS_THRESHOLD_PERCENT = 2;
 
 const CATEGORY_ELASTICITY_REFERENCE_RATE: Record<string, number> = {
   '苹果手机': 3,
@@ -12,7 +16,8 @@ const CATEGORY_ELASTICITY_REFERENCE_RATE: Record<string, number> = {
   '泡泡玛特': 22,
   '纪念币': 15,
   '纪念钞': 30,
-  '贵金属': 15
+  '贵金属': 15,
+  'CS2饰品': 15
 };
 
 const CATEGORY_MEANINGFUL_SWING_THRESHOLD_RATE: Record<string, number> = {
@@ -21,7 +26,8 @@ const CATEGORY_MEANINGFUL_SWING_THRESHOLD_RATE: Record<string, number> = {
   '泡泡玛特': 1.2,
   '纪念币': 1.5,
   '纪念钞': 2,
-  '贵金属': 1
+  '贵金属': 1,
+  'CS2饰品': 1.2
 };
 
 const CATEGORY_EFFECTIVE_SWING_TARGET_RATE: Record<string, number> = {
@@ -30,7 +36,8 @@ const CATEGORY_EFFECTIVE_SWING_TARGET_RATE: Record<string, number> = {
   '泡泡玛特': 3,
   '纪念币': 3,
   '纪念钞': 4,
-  '贵金属': 2.5
+  '贵金属': 2.5,
+  'CS2饰品': 3
 };
 
 const CATEGORY_MINIMUM_TRADABLE_RANGE_AMOUNT: Record<string, number> = {
@@ -39,7 +46,8 @@ const CATEGORY_MINIMUM_TRADABLE_RANGE_AMOUNT: Record<string, number> = {
   '泡泡玛特': 30,
   '纪念币': 30,
   '纪念钞': 5,
-  '贵金属': 0
+  '贵金属': 0,
+  'CS2饰品': 5
 };
 
 const CATEGORY_MINIMUM_TRADABLE_RANGE_RATE: Record<string, number> = {
@@ -48,12 +56,8 @@ const CATEGORY_MINIMUM_TRADABLE_RANGE_RATE: Record<string, number> = {
   '泡泡玛特': 8,
   '纪念币': 6,
   '纪念钞': 8,
-  '贵金属': 3
-};
-
-// 卖出才扣。泡泡玛特按成交价扣 3% 综合费用，买入口径不变。
-const CATEGORY_SELL_FEE_RATE: Record<string, number> = {
-  '泡泡玛特': 0.03
+  '贵金属': 3,
+  'CS2饰品': 6
 };
 
 const clampScore = (value: number) => Math.max(0, Math.min(100, value));
@@ -78,9 +82,12 @@ const getMinimumTradableRangeRate = (categoryName: string) => (
   CATEGORY_MINIMUM_TRADABLE_RANGE_RATE[categoryName] ?? 5
 );
 
-const getSellFeeRate = (categoryName: string) => (
-  CATEGORY_SELL_FEE_RATE[categoryName] ?? 0
-);
+export const isActiveOnlyQuery = (value: unknown) => {
+  const text = String(value ?? '').trim().toLowerCase();
+  return text === '1' || text === 'true';
+};
+
+const getSellFeeRate = (categoryName: string) => getCategorySellFeeRate(categoryName);
 
 const netSellRoundTrip = (buyPrice: number, sellPrice: number, feeRate: number) => {
   const amount = sellPrice * (1 - feeRate) - buyPrice;
@@ -162,6 +169,7 @@ const getPriceRecords = async (db: any, period: number | 'all', filters: {
   category_name?: string;
   object_name?: string;
   variant_name?: string;
+  active_only?: boolean;
 }) => {
   let query = `
     SELECT 
@@ -183,6 +191,7 @@ const getPriceRecords = async (db: any, period: number | 'all', filters: {
       AND COALESCE(c.is_archived, 0) = 0
       AND COALESCE(o.is_archived, 0) = 0
       AND (COALESCE(pr.variant, '') = '' OR COALESCE(v.is_archived, 0) = 0)
+      ${filters.active_only ? "AND COALESCE(c.tracking_mode, 'active') != 'observe'" : ''}
   `;
   const params: any[] = [];
 
@@ -1099,10 +1108,11 @@ router.get('/', async (req, res) => {
       period = 30, 
       category_name, 
       object_name, 
-      variant_name, 
-      sideways_mode = 'amount', 
+      variant_name,
+      active_only,
+      sideways_mode = DEFAULT_ELASTICITY_SIDEWAYS_MODE, 
       sideways_threshold_amount = 30, 
-      sideways_threshold_percent = 2, 
+      sideways_threshold_percent = DEFAULT_ELASTICITY_SIDEWAYS_THRESHOLD_PERCENT, 
       min_sideways_count = 3, 
       compare_mode = 'all'
     } = req.query;
@@ -1117,7 +1127,8 @@ router.get('/', async (req, res) => {
     const groupedRecords = await getPriceRecords(db, periodValue, {
       category_name: category_name as string,
       object_name: object_name as string,
-      variant_name: variant_name as string
+      variant_name: variant_name as string,
+      active_only: isActiveOnlyQuery(active_only)
     });
 
     const allRecords = Object.values(groupedRecords).flat();
@@ -1576,7 +1587,7 @@ router.get('/', async (req, res) => {
       meta: {
         score_model_version: DUAL_SCORE_MODEL_VERSION,
         strength_judges: '周期内高位停留、冲高后回撤抵抗、高低点结构和稳定性；样本量只决定可信度，不参与加分。',
-        elasticity_judges: '先识别跌下来后又弹上去的完整波段，再按品类同时核对观察窗口上下限金额和比例；可做空间不足时弹性分封顶 39。零次不能算高弹性，一次最多中弹性。泡泡玛特卖出先扣 3% 综合费用，扣完仍要同时达到金额和比例门槛。',
+        elasticity_judges: '先识别跌下来后又弹上去的完整波段，再按品类同时核对观察窗口上下限金额和比例；可做空间不足时弹性分封顶 39。零次不能算高弹性，一次最多中弹性。泡泡玛特卖出先扣 3% 综合费用，CS2饰品按 2% 综合卖出与提现费率扣减净波段空间，扣完仍要同时达到金额和比例门槛。',
         position_affects_action: '低位用于拿货观察，中位等待，高位兑现或不追。',
         elasticity_scoring_window_days: elasticityScoringWindowDays,
         elasticity_scoring_start_date: elasticityScoringStartDate || null,

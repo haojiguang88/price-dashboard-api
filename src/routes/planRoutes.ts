@@ -8,6 +8,11 @@ import {
 } from '../utils/annualPlanLinks';
 import { validateActiveMasterTargetByNames } from '../utils/masterData';
 import { parseIncludeArchivedPlans, planArchivedFilter, setPlanArchived, type PlanArchiveTable } from '../utils/planArchive';
+import { getLatestMarketBookMap, buildMarketTargetKey } from '../utils/marketBook';
+import {
+  attachPlanMarketContexts,
+  isAlertTriggerState
+} from '../utils/planMarketContext';
 
 const router = express.Router();
 
@@ -322,23 +327,31 @@ const getBuyingPlanPriceAlerts = async (db: any) => {
       AND ${ACTIVE_PLAN_MASTER_FILTER}
     ORDER BY p.updated_at DESC, p.id DESC
   `);
-  const latestPriceMap = await getLatestPriceMap(db);
+  const [latestPriceMap, bookMap] = await Promise.all([
+    getLatestPriceMap(db),
+    getLatestMarketBookMap(db)
+  ]);
 
   return plans
     .map((plan: any) => {
       const latestPrice = latestPriceMap.get(buildPriceKey(plan.category_name, plan.object_name, plan.variant_name));
-      if (!latestPrice || !Number.isFinite(latestPrice.price)) return null;
+      const book = bookMap.get(buildMarketTargetKey(plan.category_name, plan.object_name, plan.variant_name));
+      const askPrice = book?.ask_price ?? null;
+      const referencePrice = askPrice !== null && askPrice > 0
+        ? askPrice
+        : (latestPrice && Number.isFinite(latestPrice.price) ? latestPrice.price : null);
+      if (referencePrice === null) return null;
 
       const batches = parseStoredBatches(plan)
         .filter(batch => batch.status !== 'completed' && batch.remaining_quantity > 0);
-      const reachedBatches = batches.filter(batch => latestPrice.price <= batch.target_price);
+      const reachedBatches = batches.filter(batch => referencePrice <= batch.target_price);
       if (reachedBatches.length === 0) return null;
 
       const bestBatch = reachedBatches
         .slice()
-        .sort((a, b) => (latestPrice.price - a.target_price) - (latestPrice.price - b.target_price))[0];
+        .sort((a, b) => (referencePrice - a.target_price) - (referencePrice - b.target_price))[0];
       const targetPrice = bestBatch.target_price;
-      const gapAmount = roundNumber(latestPrice.price - targetPrice);
+      const gapAmount = roundNumber(referencePrice - targetPrice);
       const gapPercent = targetPrice > 0 ? roundNumber((gapAmount / targetPrice) * 100) : 0;
       const targetLabel = [
         plan.category_name,
@@ -354,9 +367,10 @@ const getBuyingPlanPriceAlerts = async (db: any) => {
         variant_name: plan.variant_name || '',
         target_label: targetLabel,
         target_price: targetPrice,
-        current_price: latestPrice.price,
-        price_date: latestPrice.date,
-        price_source: latestPrice.source,
+        current_price: referencePrice,
+        price_date: book?.book_date || latestPrice?.date || null,
+        price_source: askPrice !== null && askPrice > 0 ? 'ask' : (latestPrice?.source || ''),
+        ask_price: askPrice,
         gap_amount: gapAmount,
         gap_percent: gapPercent,
         plan_quantity: roundNumber(bestBatch.plan_quantity),
@@ -632,10 +646,43 @@ const registerPlanRoutes = (config: PlanConfig) => {
 
       query += ' ORDER BY p.created_at DESC, p.id DESC';
       const plans = await db.all(query, params);
-      res.json({ success: true, data: plans.map((plan: any) => serializePlan(plan, config.kind)) });
+      const serialized = plans.map((plan: any) => serializePlan(plan, config.kind));
+      const latestPriceMap = await getLatestPriceMap(db);
+      const withContext = await attachPlanMarketContexts(db, config.kind, serialized, latestPriceMap);
+      res.json({ success: true, data: withContext });
     } catch (error) {
       console.error(`Error fetching ${config.endpoint}:`, error);
       res.status(500).json({ success: false, message: `获取${config.label}列表失败` });
+    }
+  });
+
+  router.get(`/${config.endpoint}/price-alerts`, async (_req, res) => {
+    try {
+      const db = await getDb();
+      const plans = await db.all(`
+        SELECT p.*, ${annualPlanLinkSelectFields}
+        FROM ${config.tableName} p
+        ${annualPlanLinkJoins('p')}
+        WHERE p.status IN ('pending', 'in_progress')
+          AND ${planArchivedFilter('p')}
+          AND ${ACTIVE_PLAN_MASTER_FILTER}
+        ORDER BY p.updated_at DESC, p.id DESC
+      `);
+      const serialized = plans.map((plan: any) => serializePlan(plan, config.kind));
+      const latestPriceMap = await getLatestPriceMap(db);
+      const withContext = await attachPlanMarketContexts(db, config.kind, serialized, latestPriceMap);
+      const items = withContext.filter((plan: any) => isAlertTriggerState(plan.market_context?.trigger_state));
+      res.json({
+        success: true,
+        data: {
+          items,
+          total: items.length,
+          generated_at: new Date().toISOString()
+        }
+      });
+    } catch (error) {
+      console.error(`Error getting ${config.endpoint} price alerts:`, error);
+      res.status(500).json({ success: false, message: `获取${config.label}价格到位提醒失败` });
     }
   });
 
@@ -655,10 +702,13 @@ const registerPlanRoutes = (config: PlanConfig) => {
         return res.status(404).json({ success: false, message: `${config.label}不存在` });
       }
 
+      const serialized = serializePlan(plan, config.kind);
+      const latestPriceMap = await getLatestPriceMap(db);
+      const [withContext] = await attachPlanMarketContexts(db, config.kind, [serialized], latestPriceMap);
       res.json({
         success: true,
         data: {
-          ...serializePlan(plan, config.kind),
+          ...withContext,
           execution_events: await getPlanExecutionEvents(db, config.kind, id)
         }
       });

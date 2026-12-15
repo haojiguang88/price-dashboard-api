@@ -390,6 +390,8 @@ router.get('/check-records', async (req, res) => {
              c.id AS category_id, o.id AS object_id, COALESCE(v.id, 0) AS variant_id,
              r.category_risk_type, r.parent_record_id, r.system_result, r.result_reason,
              r.summary, r.extra_result_json, r.rule_version, r.created_at, r.updated_at,
+             ro.id AS rejected_opportunity_id,
+             ro.title AS rejected_opportunity_title,
              (
                SELECT COUNT(1)
                FROM risk_check_records child
@@ -404,6 +406,8 @@ router.get('/check-records', async (req, res) => {
       LEFT JOIN categories c ON c.name = r.category_name AND COALESCE(c.is_archived, 0) = 0
       LEFT JOIN objects o ON o.category_id = c.id AND o.name = r.object_name AND COALESCE(o.is_archived, 0) = 0
       LEFT JOIN variants v ON v.object_id = o.id AND v.name = COALESCE(r.variant_name, '') AND COALESCE(v.is_archived, 0) = 0
+      LEFT JOIN rejected_opportunities ro
+        ON ro.risk_check_record_id = r.id AND COALESCE(ro.is_deleted, 0) = 0
       WHERE 1=1
     `;
     const params: any[] = [];
@@ -466,11 +470,14 @@ router.get('/check-records/:id', async (req, res) => {
     const { id } = req.params;
 
     const record = await db.get(`
-      SELECT r.*, c.id AS category_id, o.id AS object_id, COALESCE(v.id, 0) AS variant_id
+      SELECT r.*, c.id AS category_id, o.id AS object_id, COALESCE(v.id, 0) AS variant_id,
+             ro.id AS rejected_opportunity_id, ro.title AS rejected_opportunity_title
       FROM risk_check_records r
       LEFT JOIN categories c ON c.name = r.category_name AND COALESCE(c.is_archived, 0) = 0
       LEFT JOIN objects o ON o.category_id = c.id AND o.name = r.object_name AND COALESCE(o.is_archived, 0) = 0
       LEFT JOIN variants v ON v.object_id = o.id AND v.name = COALESCE(r.variant_name, '') AND COALESCE(v.is_archived, 0) = 0
+      LEFT JOIN rejected_opportunities ro
+        ON ro.risk_check_record_id = r.id AND COALESCE(ro.is_deleted, 0) = 0
       WHERE r.id = ?
     `, [id]);
     if (!record) {
@@ -538,6 +545,10 @@ router.delete('/check-records/:id', async (req, res) => {
 
     // 先删除关联项
     await db.run('DELETE FROM risk_check_record_items WHERE record_id = ?', [id]);
+    await db.run(
+      'UPDATE rejected_opportunities SET risk_check_record_id = NULL, updated_at = ? WHERE risk_check_record_id = ?',
+      [new Date().toISOString(), id]
+    );
 
     // 保留子记录本身，断开已经删除的父记录引用
     await db.run('UPDATE risk_check_records SET parent_record_id = NULL WHERE parent_record_id = ?', [id]);

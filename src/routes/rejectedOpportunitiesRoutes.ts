@@ -51,12 +51,21 @@ interface RejectedOpportunityInput {
   review_link?: unknown;
   reviewLink?: unknown;
   note?: unknown;
+  risk_check_record_id?: unknown;
+  riskCheckRecordId?: unknown;
 }
 
 const cleanText = (value: unknown) => {
   if (value === undefined || value === null) return null;
   const text = String(value).trim();
   return text.length > 0 ? text : null;
+};
+
+const parseOptionalId = (value: unknown) => {
+  if (value === undefined || value === null || value === '') return null;
+  const numeric = Number(value);
+  if (!Number.isInteger(numeric) || numeric <= 0) return undefined;
+  return numeric;
 };
 
 const normalizeOpportunity = (body: RejectedOpportunityInput) => {
@@ -83,7 +92,8 @@ const normalizeOpportunity = (body: RejectedOpportunityInput) => {
     laterStatus,
     laterSummary: cleanText(body.later_summary ?? body.laterSummary),
     reviewLink: cleanText(body.review_link ?? body.reviewLink),
-    note: cleanText(body.note)
+    note: cleanText(body.note),
+    riskCheckRecordId: parseOptionalId(body.risk_check_record_id ?? body.riskCheckRecordId)
   };
 };
 
@@ -97,6 +107,82 @@ const validateOpportunity = (item: ReturnType<typeof normalizeOpportunity>) => {
   if (!VALID_DECISION_QUALITIES.has(item.decisionQuality)) return '无效的 decision_quality';
   if (!VALID_LATER_STATUSES.has(item.laterStatus)) return '无效的 later_status';
   if (!VALID_REVIEW_CATEGORIES.has(item.reviewCategory)) return '无效的 review_category';
+  if (item.riskCheckRecordId === undefined) return '无效的风控结果记录';
+  return '';
+};
+
+const formatRiskCheckLabel = (record: {
+  id?: number;
+  category_name?: string | null;
+  object_name?: string | null;
+  variant_name?: string | null;
+  system_result?: string | null;
+  created_at?: string | null;
+} | null) => {
+  if (!record?.id) return null;
+  const resultLabels: Record<string, string> = {
+    reject: '否决',
+    watch: '观察',
+    pass: '通过',
+    need_category_risk: '需品类风控'
+  };
+  const target = [record.category_name, record.object_name, record.variant_name]
+    .map((part) => String(part || '').trim())
+    .filter(Boolean)
+    .join(' / ') || '未填对象';
+  const result = resultLabels[String(record.system_result || '')] || record.system_result || '风控结果';
+  const date = String(record.created_at || '').slice(0, 10);
+  return `#${record.id} ${target} · ${result}${date ? ` · ${date}` : ''}`;
+};
+
+const attachRiskCheckRecord = async (db: any, record: any) => {
+  if (!record) return record;
+  const riskCheckRecordId = record.risk_check_record_id ?? null;
+  if (!riskCheckRecordId) {
+    return {
+      ...record,
+      risk_check_record_id: null,
+      risk_check_record_label: null
+    };
+  }
+  const linked = await db.get(
+    `SELECT id, category_name, object_name, variant_name, system_result, result_reason, summary, created_at
+       FROM risk_check_records
+      WHERE id = ?`,
+    [riskCheckRecordId]
+  );
+  return {
+    ...record,
+    risk_check_record_id: riskCheckRecordId,
+    risk_check_record_label: formatRiskCheckLabel(linked),
+    risk_check_record: linked || null
+  };
+};
+
+const isUniqueConstraintError = (error: unknown) => {
+  const message = error instanceof Error ? error.message : String(error || '');
+  return /UNIQUE constraint/i.test(message);
+};
+
+const assertRiskCheckRecordAvailable = async (
+  db: any,
+  riskCheckRecordId: number | null,
+  currentId?: string | number
+) => {
+  if (!riskCheckRecordId) return '';
+  const riskRecord = await db.get('SELECT id FROM risk_check_records WHERE id = ?', [riskCheckRecordId]);
+  if (!riskRecord) return '关联的风控结果记录不存在';
+  const currentNumeric = Number(currentId);
+  const currentParam = Number.isInteger(currentNumeric) && currentNumeric > 0 ? currentNumeric : null;
+  const occupied = await db.get(
+    `SELECT id, title FROM rejected_opportunities
+      WHERE risk_check_record_id = ? AND COALESCE(is_deleted, 0) = 0
+        AND (? IS NULL OR id != ?)`,
+    [riskCheckRecordId, currentParam, currentParam]
+  );
+  if (occupied) {
+    return `该风控结果记录已关联被摁死项目「${occupied.title || occupied.id}」`;
+  }
   return '';
 };
 
@@ -139,7 +225,7 @@ const selectColumns = `
   decision_stage, risk_result, rejection_reason, review_category, information_snapshot,
   risk_rules_snapshot, risk_tolerance, execution_consistency,
   decision_quality, later_status, later_summary, review_link, note,
-  created_at, updated_at
+  risk_check_record_id, created_at, updated_at
 `;
 
 router.get('/rejected-opportunities', async (req, res) => {
@@ -205,7 +291,7 @@ router.get('/rejected-opportunities', async (req, res) => {
     res.json({
       success: true,
       data: {
-        items,
+        items: await Promise.all(items.map((item: any) => attachRiskCheckRecord(db, item))),
         total: countResult?.total || 0,
         page: pageNum,
         pageSize
@@ -229,7 +315,7 @@ router.get('/rejected-opportunities/:id', async (req, res) => {
       return res.status(404).json({ success: false, message: '被摁死项目记录不存在' });
     }
 
-    res.json({ success: true, data: record });
+    res.json({ success: true, data: await attachRiskCheckRecord(db, record) });
   } catch (error) {
     console.error('Error fetching rejected opportunity:', error);
     res.status(500).json({ success: false, message: '获取被摁死项目详情失败' });
@@ -244,6 +330,10 @@ router.post('/rejected-opportunities', async (req, res) => {
     if (error) {
       return res.status(400).json({ success: false, message: error });
     }
+    const linkError = await assertRiskCheckRecordAvailable(db, item.riskCheckRecordId ?? null);
+    if (linkError) {
+      return res.status(409).json({ success: false, message: linkError });
+    }
 
     const now = new Date().toISOString();
     const result = await db.run(
@@ -252,9 +342,9 @@ router.post('/rejected-opportunities', async (req, res) => {
           title, track, project_name, related_object, decision_date, decision_stage,
           risk_result, rejection_reason, review_category, information_snapshot, risk_rules_snapshot,
           risk_tolerance, execution_consistency, decision_quality, later_status,
-          later_summary, review_link, note, is_deleted, created_at, updated_at
+          later_summary, review_link, note, risk_check_record_id, is_deleted, created_at, updated_at
         )
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?)
       `,
       [
         item.title,
@@ -275,6 +365,7 @@ router.post('/rejected-opportunities', async (req, res) => {
         item.laterSummary,
         item.reviewLink,
         item.note,
+        item.riskCheckRecordId,
         now,
         now
       ]
@@ -287,8 +378,11 @@ router.post('/rejected-opportunities', async (req, res) => {
 
     const record = await db.get(`SELECT ${selectColumns} FROM rejected_opportunities WHERE id = ?`, [insertedId]);
     await writeAuditLog(db, 'create', insertedId, item.title || '被摁死项目', '新增被摁死项目池记录');
-    res.json({ success: true, data: record });
+    res.json({ success: true, data: await attachRiskCheckRecord(db, record) });
   } catch (error) {
+    if (isUniqueConstraintError(error)) {
+      return res.status(409).json({ success: false, message: '该风控结果记录已关联其他被摁死项目' });
+    }
     console.error('Error creating rejected opportunity:', error);
     res.status(500).json({ success: false, message: '新增被摁死项目记录失败' });
   }
@@ -306,6 +400,10 @@ router.put('/rejected-opportunities/:id', async (req, res) => {
     const error = validateOpportunity(item);
     if (error) {
       return res.status(400).json({ success: false, message: error });
+    }
+    const linkError = await assertRiskCheckRecordAvailable(db, item.riskCheckRecordId ?? null, req.params.id);
+    if (linkError) {
+      return res.status(409).json({ success: false, message: linkError });
     }
 
     const now = new Date().toISOString();
@@ -330,6 +428,7 @@ router.put('/rejected-opportunities/:id', async (req, res) => {
             later_summary = ?,
             review_link = ?,
             note = ?,
+            risk_check_record_id = ?,
             updated_at = ?
         WHERE id = ?
       `,
@@ -352,6 +451,7 @@ router.put('/rejected-opportunities/:id', async (req, res) => {
         item.laterSummary,
         item.reviewLink,
         item.note,
+        item.riskCheckRecordId,
         now,
         req.params.id
       ]
@@ -359,8 +459,11 @@ router.put('/rejected-opportunities/:id', async (req, res) => {
 
     const record = await db.get(`SELECT ${selectColumns} FROM rejected_opportunities WHERE id = ?`, [req.params.id]);
     await writeAuditLog(db, 'update', req.params.id, item.title || '被摁死项目', '更新被摁死项目池记录');
-    res.json({ success: true, data: record });
+    res.json({ success: true, data: await attachRiskCheckRecord(db, record) });
   } catch (error) {
+    if (isUniqueConstraintError(error)) {
+      return res.status(409).json({ success: false, message: '该风控结果记录已关联其他被摁死项目' });
+    }
     console.error('Error updating rejected opportunity:', error);
     res.status(500).json({ success: false, message: '编辑被摁死项目记录失败' });
   }
@@ -369,7 +472,10 @@ router.put('/rejected-opportunities/:id', async (req, res) => {
 router.delete('/rejected-opportunities/:id', async (req, res) => {
   try {
     const db = await getDb();
-    const existing = await db.get('SELECT id, title FROM rejected_opportunities WHERE id = ? AND is_deleted = 0', [req.params.id]);
+    const existing = await db.get(
+      'SELECT id, title, risk_check_record_id FROM rejected_opportunities WHERE id = ? AND is_deleted = 0',
+      [req.params.id]
+    );
     if (!existing) {
       return res.status(404).json({ success: false, message: '被摁死项目记录不存在' });
     }

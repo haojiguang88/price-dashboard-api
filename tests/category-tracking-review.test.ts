@@ -33,7 +33,7 @@ test("category tracking review keeps core categories active and unused electroni
       `SELECT COALESCE(tracking_mode, 'active') AS tracking_mode
        FROM categories WHERE name = '苹果手机'`
     );
-    assert.equal(apple?.tracking_mode, "active");
+    assert.equal(apple?.tracking_mode, "observe");
 
     await db.run(
       `UPDATE categories SET tracking_mode = 'observe', updated_at = CURRENT_TIMESTAMP

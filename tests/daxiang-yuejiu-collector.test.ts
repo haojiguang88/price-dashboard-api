@@ -9,6 +9,7 @@ import { DatabaseManager, initializeBusinessBaseSchema } from "../src/config/dat
 import { runMigrations } from "../src/migrations";
 
 const FIXTURE = path.join(process.cwd(), "tests/fixtures/daxiang-yuejiu-index.json");
+const HISTORY_FIXTURE = path.join(process.cwd(), "tests/fixtures/daxiang-yuejiu-index-2026-11-17.json");
 const SCRIPT = path.join(process.cwd(), "scripts/business/daxiang_yuejiu.py");
 const PYTHON_BIN = [
   process.env.TASK_CENTER_PYTHON,
@@ -16,10 +17,10 @@ const PYTHON_BIN = [
   "python3"
 ].find((value) => value && (value === "python3" || existsSync(value))) || "python3";
 
-const runScript = (dbPath: string, extra: string[] = []) => {
+const runScript = (dbPath: string, extra: string[] = [], fixture = FIXTURE) => {
   const result = spawnSync(
     PYTHON_BIN,
-    [SCRIPT, "--db", dbPath, "--fixture", FIXTURE, ...extra],
+    [SCRIPT, "--db", dbPath, "--fixture", fixture, ...extra],
     { encoding: "utf8" }
   );
   const output = `${result.stdout || ""}\n${result.stderr || ""}`.trim();
@@ -51,7 +52,7 @@ test("大象悦酒 collector updates quotes, creates new objects, and writes emp
     const payload = runScript(filename);
     assert.equal(payload.status, "success");
     assert.equal(payload.price_date, "2026-11-18");
-    assert.ok(Number(payload.updated_count) >= 1);
+    assert.ok(Number(payload.inserted_count) + Number(payload.updated_count) >= 1);
     assert.equal(Number(payload.created_objects), 1);
 
     const db = await manager.getDb();
@@ -84,6 +85,35 @@ test("大象悦酒 collector updates quotes, creates new objects, and writes emp
     const second = runScript(filename);
     assert.equal(Number(second.inserted_count), 0);
     assert.equal(Number(second.updated_count), 0);
+
+    const history = runScript(filename, ["--snapshot-id", "1106"], HISTORY_FIXTURE);
+    assert.equal(history.price_date, "2026-11-17");
+    assert.equal(history.snapshot_id, "1106");
+    assert.ok(Number(history.inserted_count) >= 1);
+
+    const snakeHistory = await db.get(
+      `SELECT price, note, date
+         FROM price_records
+        WHERE category = '白酒' AND object_name = '茅台' AND variant = '蛇年茅台原件' AND date = '2026-11-17'
+        ORDER BY id DESC LIMIT 1`
+    );
+    assert.equal(Number(snakeHistory.price), 2000);
+    assert.equal(String(snakeHistory.note || ""), "");
+
+    const snakeToday = await db.get(
+      `SELECT price, date
+         FROM price_records
+        WHERE category = '白酒' AND object_name = '茅台' AND variant = '蛇年茅台原件' AND date = '2026-11-18'
+        ORDER BY id DESC LIMIT 1`
+    );
+    assert.equal(Number(snakeToday.price), 2100);
+
+    const placeholder = await db.get(
+      `SELECT id FROM price_records
+        WHERE category = '白酒' AND variant = '公斤茅台单瓶' AND date = '2026-11-17'`
+    );
+    assert.equal(placeholder, undefined);
+    assert.equal(Number(history.filtered_count), 1);
   } finally {
     await manager.close();
     await rm(directory, { recursive: true, force: true });

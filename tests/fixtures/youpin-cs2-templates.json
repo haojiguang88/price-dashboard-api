@@ -1,0 +1,278 @@
+{
+  "templates": {
+    "Code": 0,
+    "Msg": "success",
+    "Data": [
+      {
+        "Id": "110657",
+        "CommodityName": "Fever 武器箱",
+        "CommodityHashName": "Fever Case",
+        "Price": 12.8,
+        "OnSaleCount": 4200,
+        "PurchasePrice": 11.5,
+        "OnPurchaseCount": 180
+      },
+      {
+        "Id": "109499",
+        "CommodityName": "Gallery 武器箱",
+        "CommodityHashName": "Gallery Case",
+        "Price": 6.4,
+        "OnSaleCount": 3100,
+        "PurchasePrice": 5.9,
+        "OnPurchaseCount": 96
+      },
+      {
+        "Id": "101422",
+        "CommodityName": "梦魇武器箱",
+        "CommodityHashName": "Dreams & Nightmares Case",
+        "Price": 1.6,
+        "OnSaleCount": 8900,
+        "PurchasePrice": 1.4,
+        "OnPurchaseCount": 260
+      },
+      {
+        "Id": "12",
+        "CommodityName": "命悬一线武器箱",
+        "CommodityHashName": "Clutch Case",
+        "Price": 8.2,
+        "OnSaleCount": 2600,
+        "PurchasePrice": 7.5,
+        "OnPurchaseCount": 88
+      },
+      {
+        "Id": "1414",
+        "CommodityName": "AK-47 | 红线 (久经沙场)",
+        "CommodityHashName": "AK-47 | Redline (Field-Tested)",
+        "Price": 88.5,
+        "OnSaleCount": 320,
+        "PurchasePrice": 80.2,
+        "OnPurchaseCount": 45
+      },
+      {
+        "Id": "2002",
+        "CommodityName": "StatTrak™ AK-47 | 红线 (久经沙场)",
+        "CommodityHashName": "StatTrak™ AK-47 | Redline (Field-Tested)",
+        "Price": 210.0,
+        "OnSaleCount": 12,
+        "PurchasePrice": 180.0,
+        "OnPurchaseCount": 3
+      },
+      {
+        "Id": "108533",
+        "CommodityName": "AK-47 | 传承 (久经沙场)",
+        "CommodityHashName": "AK-47 | Inheritance (Field-Tested)",
+        "Price": 180.0,
+        "OnSaleCount": 210,
+        "PurchasePrice": 220.0,
+        "OnPurchaseCount": 30
+      },
+      {
+        "Id": "53383",
+        "CommodityName": "AK-47 | 石板 (略有磨损)",
+        "CommodityHashName": "AK-47 | Slate (Minimal Wear)",
+        "Price": 9.8,
+        "OnSaleCount": 760,
+        "PurchasePrice": 8.6,
+        "OnPurchaseCount": 52
+      },
+      {
+        "Id": "102294",
+        "CommodityName": "USP-S | Printstream (久经沙场)",
+        "CommodityHashName": "USP-S | Printstream (Field-Tested)",
+        "Price": 142.0,
+        "OnSaleCount": 88,
+        "PurchasePrice": 128.5,
+        "OnPurchaseCount": 14
+      },
+      {
+        "Id": "1644",
+        "CommodityName": "Desert Eagle | Printstream (久经沙场)",
+        "CommodityHashName": "Desert Eagle | Printstream (Field-Tested)",
+        "Price": 96.3,
+        "OnSaleCount": 110,
+        "PurchasePrice": 87.0,
+        "OnPurchaseCount": 17
+      },
+      {
+        "Id": "1567",
+        "CommodityName": "AK-47 | 二西莫夫 (久经沙场)",
+        "CommodityHashName": "AK-47 | Asiimov (Field-Tested)",
+        "Price": 320.0,
+        "OnSaleCount": 64,
+        "PurchasePrice": 290.0,
+        "OnPurchaseCount": 11
+      },
+      {
+        "Id": "527",
+        "CommodityName": "AWP | 黑色魅影 (略有磨损)",
+        "CommodityHashName": "AWP | Neo-Noir (Minimal Wear)",
+        "Price": 410.0,
+        "OnSaleCount": 22,
+        "PurchasePrice": 380.0,
+        "OnPurchaseCount": 6
+      },
+      {
+        "Id": "2376",
+        "CommodityName": "M4A4 | 黑色魅影 (略有磨损)",
+        "CommodityHashName": "M4A4 | Neo-Noir (Minimal Wear)",
+        "Price": 280.0,
+        "OnSaleCount": 31,
+        "PurchasePrice": 255.0,
+        "OnPurchaseCount": 8
+      },
+      {
+        "Id": "407",
+        "CommodityName": "AWP | 二西莫夫 (久经沙场)",
+        "CommodityHashName": "AWP | Asiimov (Field-Tested)",
+        "Price": 139.99,
+        "OnSaleCount": 48,
+        "PurchasePrice": 295.0,
+        "OnPurchaseCount": 12
+      },
+      {
+        "Id": "34833",
+        "CommodityName": "M4A1-S | Printstream (久经沙场)",
+        "CommodityHashName": "M4A1-S | Printstream (Field-Tested)",
+        "Price": 520.0,
+        "OnSaleCount": 19,
+        "PurchasePrice": 490.0,
+        "OnPurchaseCount": 5
+      },
+      {
+        "Id": "1572",
+        "CommodityName": "AK-47 | 血腥运动 (略有磨损)",
+        "CommodityHashName": "AK-47 | Bloodsport (Minimal Wear)",
+        "Price": 610.0,
+        "OnSaleCount": 14,
+        "PurchasePrice": 575.0,
+        "OnPurchaseCount": 4
+      },
+      {
+        "Id": "862",
+        "CommodityName": "AK-47 | 火神 (久经沙场)",
+        "CommodityHashName": "AK-47 | Vulcan (Field-Tested)",
+        "Price": 450.0,
+        "OnSaleCount": 17,
+        "PurchasePrice": 420.0,
+        "OnPurchaseCount": 6
+      },
+      {
+        "Id": "2614",
+        "CommodityName": "M4A4 | 二西莫夫 (久经沙场)",
+        "CommodityHashName": "M4A4 | Asiimov (Field-Tested)",
+        "Price": 240.0,
+        "OnSaleCount": 26,
+        "PurchasePrice": 215.0,
+        "OnPurchaseCount": 7
+      },
+      {
+        "Id": "49690",
+        "CommodityName": "猎杀者匕首（★）",
+        "CommodityHashName": "★ Huntsman Knife",
+        "Price": 1280.0,
+        "OnSaleCount": 9,
+        "PurchasePrice": 1200.0,
+        "OnPurchaseCount": 3
+      },
+      {
+        "Id": "2791",
+        "CommodityName": "短剑（★）",
+        "CommodityHashName": "★ Stiletto Knife",
+        "Price": 1450.0,
+        "OnSaleCount": 6,
+        "PurchasePrice": 1360.0,
+        "OnPurchaseCount": 2
+      },
+      {
+        "Id": "44488",
+        "CommodityName": "刺刀（★）",
+        "CommodityHashName": "★ Bayonet",
+        "Price": 2100.0,
+        "OnSaleCount": 5,
+        "PurchasePrice": 1980.0,
+        "OnPurchaseCount": 2
+      }
+    ]
+  },
+  "purchases": {
+    "110657": {
+      "Code": 0,
+      "Msg": "success",
+      "Data": {
+        "MaxPrice": 11.5,
+        "total": 45,
+        "purchaseOrderResponseList": [
+          {"purchaseNo": "fever-1", "purchasePrice": 11.5, "surplusQuantity": 3, "abradeText": "不限", "typeId": -1},
+          {"purchaseNo": "fever-2", "purchasePrice": 11.4, "surplusQuantity": 3, "abradeText": "不限", "typeId": -1},
+          {"purchaseNo": "fever-3", "purchasePrice": 11.3, "surplusQuantity": 3, "abradeText": "不限", "typeId": -1},
+          {"purchaseNo": "fever-4", "purchasePrice": 11.2, "surplusQuantity": 3, "abradeText": "不限", "typeId": -1},
+          {"purchaseNo": "fever-5", "purchasePrice": 11.1, "surplusQuantity": 3, "abradeText": "不限", "typeId": -1},
+          {"purchaseNo": "fever-6", "purchasePrice": 11.0, "surplusQuantity": 3, "abradeText": "不限", "typeId": -1},
+          {"purchaseNo": "fever-7", "purchasePrice": 10.9, "surplusQuantity": 3, "abradeText": "不限", "typeId": -1},
+          {"purchaseNo": "fever-8", "purchasePrice": 10.8, "surplusQuantity": 3, "abradeText": "不限", "typeId": -1},
+          {"purchaseNo": "fever-9", "purchasePrice": 10.7, "surplusQuantity": 3, "abradeText": "不限", "typeId": -1},
+          {"purchaseNo": "fever-10", "purchasePrice": 10.6, "surplusQuantity": 3, "abradeText": "不限", "typeId": -1}
+        ]
+      }
+    },
+    "108533": {
+      "Code": 0,
+      "Msg": "success",
+      "Data": {
+        "MaxPrice": 220,
+        "total": 30,
+        "purchaseOrderResponseList": [
+          {
+            "purchaseNo": "inherit-special-1",
+            "purchasePrice": 220,
+            "surplusQuantity": 2,
+            "abradeText": "0.15-0.18"
+          },
+          {
+            "purchaseNo": "inherit-special-2",
+            "purchasePrice": 210,
+            "surplusQuantity": 1,
+            "specialStyle": "多普勒",
+            "fadeText": "80%",
+            "purchaseLabelList": ["低磨专收"]
+          },
+          {
+            "purchaseNo": "inherit-normal-3",
+            "purchasePrice": 165,
+            "surplusQuantity": 8,
+            "abradeText": "不限",
+            "typeId": -1
+          }
+        ]
+      }
+    },
+    "407": {
+      "Code": 0,
+      "Msg": "success",
+      "Data": {
+        "MaxPrice": 295,
+        "total": 12,
+        "purchaseOrderResponseList": [
+          {
+            "purchaseNo": "asiimov-special-1",
+            "purchasePrice": 295,
+            "surplusQuantity": 3,
+            "abradeText": "0.15-0.18"
+          },
+          {
+            "purchaseNo": "asiimov-special-2",
+            "purchasePrice": 280,
+            "surplusQuantity": 4,
+            "abradeText": "0.15-0.20"
+          },
+          {
+            "purchaseNo": "asiimov-special-3",
+            "purchasePrice": 270,
+            "surplusQuantity": 5,
+            "paintSeedText": "123"
+          }
+        ]
+      }
+    }
+  }
+}

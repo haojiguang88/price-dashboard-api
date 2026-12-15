@@ -29,7 +29,7 @@ test("seeds Sony camera category with FE 600mm F6.3 GM, FX5, RX10 V, official an
       `SELECT id, tracking_mode, is_archived FROM categories WHERE name = '索尼相机'`
     );
     assert.ok(category);
-    assert.equal(category.tracking_mode, "active");
+    assert.equal(category.tracking_mode, "observe");
     assert.equal(Number(category.is_archived), 0);
 
     const expected: Record<string, string[]> = {

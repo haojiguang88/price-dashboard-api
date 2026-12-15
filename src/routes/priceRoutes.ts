@@ -11,7 +11,12 @@ import {
 } from "../services/priceImportService";
 import { assessPriceMove } from "../services/priceAnomalyDetection";
 import { ELECTRONICS_HIGH_UNIT_PRICE_CATEGORIES } from "../constants/electronicsCategories";
-import { buildQualityAlertRecheckMetadata } from "../services/priceQualityAlertService";
+import {
+  buildQualityAlertRecheckMetadata,
+  detectSeriesQualityAlerts,
+  loadPopmartTradeDayBounds,
+  QUALITY_MEDIAN_OUTLIER_RATIO
+} from "../services/priceQualityAlertService";
 import { calculatePriceWorkbenchCoinSilverPremium } from "../services/coinSilverPremiumService";
 import { resolveOriginalPricePremium } from "../services/originalPricePremiumService";
 import {
@@ -136,12 +141,9 @@ interface PriceQualityAlert {
 }
 
 const DAY_MS = 24 * 60 * 60 * 1000;
-const LARGE_PRICE_MOVE_PERCENT = 30;
 const STRONG_JUMP_PERCENT = 20;
 const STRONG_JUMP_AMOUNT = 1000;
 const HIGH_UNIT_PRICE_STANDARD_JUMP_DAYS = 14;
-const MEDIAN_OUTLIER_RATIO = 0.5;
-const ISOLATED_NEIGHBOR_CLOSE_PERCENT = 15;
 const HIGH_UNIT_PRICE_STANDARD_CATEGORIES = ELECTRONICS_HIGH_UNIT_PRICE_CATEGORIES;
 const VALID_QUALITY_ALERT_STATUSES = new Set<PriceQualityAlertStatus>(["pending", "ignored", "fixed"]);
 
@@ -473,154 +475,18 @@ const buildPriceQualityAlerts = async (db: any): Promise<PriceQualityAlert[]> =>
     groupedRecords[key].push(record);
   });
 
+  const popmartTradeBounds = await loadPopmartTradeDayBounds(db);
   const alerts: PriceQualityAlert[] = [];
   Object.values(groupedRecords).forEach(seriesRecords => {
-    seriesRecords.sort((a, b) => toDateValue(a.date) - toDateValue(b.date) || a.id - b.id);
-
-    const recordsByDate = new Map<string, PriceRecordRow[]>();
-    seriesRecords.forEach(record => {
-      const rows = recordsByDate.get(record.date) || [];
-      rows.push(record);
-      recordsByDate.set(record.date, rows);
+    detectSeriesQualityAlerts(seriesRecords, { popmartTradeBounds }).forEach((detection) => {
+      alerts.push(createQualityAlert(
+        detection.record,
+        detection.alertType,
+        detection.severity,
+        detection.message,
+        detection.basis
+      ));
     });
-
-    recordsByDate.forEach(rows => {
-      if (rows.length <= 1) return;
-      rows.forEach(record => {
-        alerts.push(createQualityAlert(
-          record,
-          "DUPLICATE_SAME_DATE",
-          "critical",
-          `同一对象在 ${record.date} 有 ${rows.length} 条价格记录，需要确认是否重复录入或口径冲突`,
-          {
-            duplicate_record_ids: rows.map(item => item.id),
-            duplicate_prices: rows.map(item => roundNumber(item.price))
-          }
-        ));
-      });
-    });
-
-    for (let index = 0; index < seriesRecords.length; index += 1) {
-      const record = seriesRecords[index];
-      const previous = index > 0 ? seriesRecords[index - 1] : null;
-      const next = index < seriesRecords.length - 1 ? seriesRecords[index + 1] : null;
-
-      if (previous && previous.price > 0) {
-        const change = percentChange(record.price, previous.price);
-        const assessment = change === null
-          ? null
-          : assessPriceMove({
-            categoryName: record.category,
-            changePercent: change,
-            changeAmount: record.price - previous.price
-          });
-        if (change !== null && assessment?.shouldAlert) {
-          alerts.push(createQualityAlert(
-            record,
-            "LARGE_MOVE_FROM_PREVIOUS",
-            Math.abs(change) >= 80 ? "critical" : "warning",
-            `较上一条 ${previous.date} 的 ${roundNumber(previous.price)} 变动 ${roundNumber(change)}%，需要确认是真行情还是漏位/录错`,
-            {
-              baseline_record_id: previous.id,
-              baseline_date: previous.date,
-              baseline_price: roundNumber(previous.price),
-              change_percent: roundNumber(change),
-              threshold_profile: assessment.profile
-            }
-          ));
-        }
-      }
-
-      if (next && next.price > 0) {
-        const change = percentChange(record.price, next.price);
-        const assessment = change === null
-          ? null
-          : assessPriceMove({
-            categoryName: record.category,
-            changePercent: change,
-            changeAmount: record.price - next.price
-          });
-        if (change !== null && assessment?.shouldAlert) {
-          alerts.push(createQualityAlert(
-            record,
-            "LARGE_MOVE_FROM_NEXT",
-            Math.abs(change) >= 80 ? "critical" : "warning",
-            `较下一条 ${next.date} 的 ${roundNumber(next.price)} 反向偏离 ${roundNumber(change)}%，如果前后价格接近，优先排查录错`,
-            {
-              baseline_record_id: next.id,
-              baseline_date: next.date,
-              baseline_price: roundNumber(next.price),
-              change_percent: roundNumber(change),
-              threshold_profile: assessment.profile
-            }
-          ));
-        }
-      }
-
-      if (previous && next && previous.price > 0 && next.price > 0) {
-        const fromPrevious = percentChange(record.price, previous.price);
-        const fromNext = percentChange(record.price, next.price);
-        const neighborChange = percentChange(next.price, previous.price);
-        const isolatedDirection = record.price > previous.price && record.price > next.price
-          ? "spike"
-          : record.price < previous.price && record.price < next.price
-            ? "drop"
-            : "";
-
-        if (
-          isolatedDirection
-          && fromPrevious !== null
-          && fromNext !== null
-          && neighborChange !== null
-          && Math.abs(fromPrevious) >= LARGE_PRICE_MOVE_PERCENT
-          && Math.abs(fromNext) >= LARGE_PRICE_MOVE_PERCENT
-          && Math.abs(neighborChange) <= ISOLATED_NEIGHBOR_CLOSE_PERCENT
-        ) {
-          alerts.push(createQualityAlert(
-            record,
-            "ISOLATED_SPIKE_OR_DROP",
-            "critical",
-            isolatedDirection === "drop"
-              ? "单条价格明显低于前后记录，像漏位或录错，优先处理"
-              : "单条价格明显高于前后记录，像多写一位或异常尖峰，优先复核",
-            {
-              previous_record_id: previous.id,
-              previous_date: previous.date,
-              previous_price: roundNumber(previous.price),
-              next_record_id: next.id,
-              next_date: next.date,
-              next_price: roundNumber(next.price),
-              from_previous_percent: roundNumber(fromPrevious),
-              from_next_percent: roundNumber(fromNext),
-              neighbor_change_percent: roundNumber(neighborChange)
-            }
-          ));
-        }
-      }
-
-      const previousPrices = seriesRecords
-        .slice(Math.max(0, index - 7), index)
-        .map(item => item.price)
-        .filter(value => Number.isFinite(value) && value > 0);
-      const recentMedian = medianNumber(previousPrices);
-      if (previousPrices.length >= 3 && recentMedian && (
-        record.price <= recentMedian * MEDIAN_OUTLIER_RATIO
-        || record.price >= recentMedian * (1 / MEDIAN_OUTLIER_RATIO)
-      )) {
-        const deviationPercent = percentChange(record.price, recentMedian) || 0;
-        alerts.push(createQualityAlert(
-          record,
-          "RECENT_MEDIAN_OUTLIER",
-          Math.abs(deviationPercent) >= 80 ? "critical" : "warning",
-          `偏离最近 7 条中位数 ${roundNumber(recentMedian)} 达 ${roundNumber(deviationPercent)}%，需要人工复核`,
-          {
-            median_price: roundNumber(recentMedian),
-            deviation_percent: roundNumber(deviationPercent),
-            sample_count: previousPrices.length
-          }
-        ));
-      }
-    }
   });
 
   await persistQualityAlertSnapshots(db, alerts);
@@ -828,8 +694,8 @@ const buildPriceAnomalyWarnings = async (
     .filter((value: number) => Number.isFinite(value) && value > 0);
   const recentMedian = medianNumber(recentPrices);
   if (recentPrices.length >= 3 && recentMedian && (
-    input.price <= recentMedian * MEDIAN_OUTLIER_RATIO
-    || input.price >= recentMedian * (1 / MEDIAN_OUTLIER_RATIO)
+    input.price <= recentMedian * QUALITY_MEDIAN_OUTLIER_RATIO
+    || input.price >= recentMedian * (1 / QUALITY_MEDIAN_OUTLIER_RATIO)
   )) {
     warnings.push({
       code: "RECENT_MEDIAN_OUTLIER",
@@ -1307,7 +1173,7 @@ router.put("/price-records/quality-alerts/:alertKey", async (req, res) => {
     if (status === 'fixed') {
       return res.status(400).json({ success: false, message: "不能直接标记已修正，请保存价格后重新检测" });
     }
-    if (status === 'ignored' && note.length < 4) {
+    if (status === 'ignored' && !note) {
       return res.status(400).json({ success: false, message: "确认无需修正时必须填写理由" });
     }
 
