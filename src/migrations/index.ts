@@ -16857,6 +16857,16 @@ ${marker}：大网红本人亲自上阵、加价卖货。币圈一批大佬反�
       await ensureMigrationColumn(db, 'position_batches', 'buy_fee', 'REAL NOT NULL DEFAULT 0');
       await ensureMigrationColumn(db, 'sell_records', 'sell_fee', 'REAL NOT NULL DEFAULT 0');
     }
+  },
+  {
+    id: '20261216_001_add_plan_position_linkage_columns',
+    name: 'Add optional plan linkage columns on position_batches and sell_records',
+    run: async (db) => {
+      await ensureMigrationColumn(db, 'position_batches', 'source_buying_plan_id', 'INTEGER');
+      await ensureMigrationColumn(db, 'position_batches', 'source_buying_batch_id', 'TEXT');
+      await ensureMigrationColumn(db, 'sell_records', 'source_selling_plan_id', 'INTEGER');
+      await ensureMigrationColumn(db, 'sell_records', 'source_selling_batch_id', 'TEXT');
+    }
   }
 ];
 

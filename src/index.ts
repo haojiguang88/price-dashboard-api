@@ -14,6 +14,7 @@ import {
 } from "./config/serverSecurity";
 import { getExpectedMigrationIds, runMigrations } from "./migrations";
 import { cleanupTaskCenterStartupState, startTaskCenterScheduler } from "./services/taskCenterScheduler";
+import { hydrateRuntimeYoupinToken } from "./services/youpinTokenStore";
 import { startSignalCollectorScheduler } from "./services/signal/signalCollectorScheduler";
 import { registerApiRoutes } from "./routes/apiRouteRegistry";
 import {
@@ -157,6 +158,7 @@ const initDatabase = async () => {
   console.log("Database readiness verified", databaseReadiness);
 
   await cleanupTaskCenterStartupState();
+  await hydrateRuntimeYoupinToken();
   databaseReady = true;
 };
 

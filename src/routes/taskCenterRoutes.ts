@@ -16,6 +16,8 @@ import {
   formatPreciousMetalFreshness
 } from '../services/preciousMetalTaskFreshness';
 import { buildTaskChildEnv, resolveTaskPython } from '../utils/taskExecutionEnv';
+import { applyYoupinTokenToProcess, resolveYoupinToken, saveRuntimeYoupinToken } from '../services/youpinTokenStore';
+import { parseYoupinTokenAuthStatus } from '../services/workspaceTaskCenterService';
 import { isRunnableToday } from '../utils/taskSchedule';
 import { resolveXiaogeBackfillDates } from '../utils/xiaogeTaskBackfill';
 
@@ -733,6 +735,7 @@ async function runPopMartPriceUpdate(config: any, timeoutMs: number, taskName: s
 }
 
 async function runYoupinCs2PriceUpdate(config: any, timeoutMs: number, taskName: string): Promise<BusinessTaskRunResult> {
+  applyYoupinTokenToProcess(await resolveYoupinToken());
   const args = [
     '--db',
     getDatabasePath(),
@@ -1195,6 +1198,27 @@ export const createTaskCenterRoutes = (
       res.json({ success: true, data });
     } catch (error) {
       res.status(500).json({ success: false, message: `获取任务健康失败: ${(error as Error).message}` });
+    }
+  });
+
+  router.put('/task-center/youpin-token', async (req: Request, res: ExpressResponse) => {
+    try {
+      const saved = await saveRuntimeYoupinToken(req.body?.token ?? req.body?.YOUPIN_TOKEN ?? req.body?.value);
+      if (saved.error) {
+        return res.status(saved.status || 400).json({ success: false, message: saved.error });
+      }
+      const auth = parseYoupinTokenAuthStatus(saved.token);
+      res.json({
+        success: true,
+        message: '悠悠 Token 已更新，无需重启服务',
+        data: {
+          expires_at: saved.expires_at,
+          remaining_hours: auth.remaining_hours,
+          status: auth.status
+        }
+      });
+    } catch (error) {
+      res.status(500).json({ success: false, message: `更新悠悠 Token 失败: ${(error as Error).message}` });
     }
   });
 

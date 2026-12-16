@@ -13,6 +13,8 @@ import {
   attachPlanMarketContexts,
   isAlertTriggerState
 } from '../utils/planMarketContext';
+import { executeBuyingPlanToPosition } from '../services/planPositionLoop';
+import { isValidDateOnly, validateOptionalDateOnlyOrLocalDateTime } from '../utils/dateValidation';
 
 const router = express.Router();
 
@@ -902,6 +904,57 @@ router.get('/plans/stats', async (req, res) => {
   } catch (error) {
     console.error('Error getting plan stats:', error);
     res.status(500).json({ success: false, message: '获取计划统计数据失败' });
+  }
+});
+
+router.post('/buying-plans/:id/execute-to-position', async (req, res) => {
+  try {
+    const actualPrice = Number(req.body?.actual_price);
+    const actualQuantity = Number(req.body?.actual_quantity);
+    const batchDate = String(req.body?.batch_date || '').trim();
+    if (!Number.isFinite(actualPrice) || actualPrice <= 0) {
+      return res.status(400).json({ success: false, message: '实际成交价必须大于 0' });
+    }
+    if (!Number.isFinite(actualQuantity) || actualQuantity <= 0) {
+      return res.status(400).json({ success: false, message: '实际成交数量必须大于 0' });
+    }
+    if (!isValidDateOnly(batchDate)) {
+      return res.status(400).json({ success: false, message: '买入日期格式错误' });
+    }
+    const buyFee = req.body?.buy_fee;
+    if (buyFee !== undefined && buyFee !== null && buyFee !== '') {
+      const feeNumber = Number(buyFee);
+      if (!Number.isFinite(feeNumber) || feeNumber < 0) {
+        return res.status(400).json({ success: false, message: '买入手续费必须大于等于 0' });
+      }
+    }
+    const unlockAt = req.body?.unlock_at;
+    if (unlockAt !== undefined && unlockAt !== null && String(unlockAt).trim() !== '') {
+      const parsedUnlock = validateOptionalDateOnlyOrLocalDateTime(unlockAt, '解锁可售时间');
+      if (!parsedUnlock.ok) {
+        return res.status(400).json({ success: false, message: parsedUnlock.message });
+      }
+      req.body.unlock_at = parsedUnlock.value;
+    }
+
+    const db = await getDb();
+    await db.run('BEGIN IMMEDIATE TRANSACTION');
+    try {
+      const data = await executeBuyingPlanToPosition(db, req.params.id, req.body || {});
+      await db.run('COMMIT');
+      res.json({ success: true, message: '已入仓并更新计划进度', data });
+    } catch (error) {
+      await db.run('ROLLBACK').catch(() => undefined);
+      throw error;
+    }
+  } catch (error) {
+    const status = Number((error as { status?: number }).status || 500);
+    const message = error instanceof Error ? error.message : String(error);
+    if (status >= 400 && status < 500) {
+      return res.status(status).json({ success: false, message });
+    }
+    console.error('Error executing buying plan to position:', error);
+    res.status(500).json({ success: false, message: '录入成交并入仓失败' });
   }
 });
 

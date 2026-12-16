@@ -11,6 +11,14 @@ import {
   tableHasColumn
 } from "../utils/marketBook";
 import type { PositionExitLoopFields } from "../utils/marketBook";
+import {
+  getCapitalPoolSnapshot,
+  saveCapitalPoolConfig
+} from "../services/capitalPoolService";
+import {
+  applyAutoSellingPlan,
+  syncSellToSellingPlan
+} from "../services/planPositionLoop";
 
 const router = express.Router();
 
@@ -543,7 +551,32 @@ router.get("/positions", async (req, res) => {
   }
 });
 
-// 持仓洞察接口：用于可视化分析页，只读
+router.get("/positions/capital-pool", async (_req, res) => {
+  try {
+    const db = await getDb();
+    const data = await getCapitalPoolSnapshot(db);
+    res.json({ status: "success", data });
+  } catch (error) {
+    const errorMessage = error instanceof Error ? error.message : String(error);
+    res.status(500).json({ status: "error", message: "获取资金水位失败", error: errorMessage });
+  }
+});
+
+router.put("/positions/capital-pool", async (req, res) => {
+  try {
+    const db = await getDb();
+    const saved = await saveCapitalPoolConfig(db, req.body || {});
+    if (saved.error || !saved.config) {
+      return res.status(400).json({ status: "error", message: saved.error });
+    }
+    const data = await getCapitalPoolSnapshot(db);
+    res.json({ status: "success", data });
+  } catch (error) {
+    const errorMessage = error instanceof Error ? error.message : String(error);
+    res.status(500).json({ status: "error", message: "保存资金水位失败", error: errorMessage });
+  }
+});
+
 router.get("/positions/insights", async (req, res) => {
   try {
     const db = await getDb();
@@ -732,7 +765,7 @@ router.get("/position-batches", async (req, res) => {
 router.post("/position-batches", async (req, res) => {
   try {
     const db = await getDb();
-    const { category_name, object_name, variant_name, category_id, object_id, variant_id, batch_price, batch_quantity, batch_date, note, unlock_at, buy_fee } = req.body;
+    const { category_name, object_name, variant_name, category_id, object_id, variant_id, batch_price, batch_quantity, batch_date, note, unlock_at, buy_fee, auto_selling_plan } = req.body;
     
     // 校验价格是否为正数
     if (typeof batch_price !== 'number' || !Number.isFinite(batch_price) || batch_price <= 0) {
@@ -794,7 +827,7 @@ router.post("/position-batches", async (req, res) => {
     const batch_cost = batch_price * normalizedBatchQuantity + parsedBuyFee.value;
     
     // 开始事务
-    await db.run("BEGIN TRANSACTION");
+    await db.run("BEGIN IMMEDIATE TRANSACTION");
     
     try {
       // 查找或创建持仓记录
@@ -820,6 +853,20 @@ router.post("/position-batches", async (req, res) => {
         [position.id, batch_price, normalizedBatchQuantity, batch_cost, normalizedBatchQuantity, String(batch_date).trim(), note, parsedUnlockAt.value, parsedBuyFee.value, now, now]
       );
       await refreshPositionAggregate(db, position.id, now);
+
+      let sellingPlanId: number | null = null;
+      if (auto_selling_plan?.enabled === true) {
+        const unitCost = calcBatchUnitCost(batch_price, normalizedBatchQuantity, parsedBuyFee.value);
+        sellingPlanId = await applyAutoSellingPlan(db, {
+          categoryName: final_category_name,
+          objectName: final_object_name,
+          variantName: variant,
+          unitCost,
+          quantity: normalizedBatchQuantity,
+          auto: auto_selling_plan,
+          now
+        });
+      }
       
       // 提交事务
       await db.run("COMMIT");
@@ -829,7 +876,8 @@ router.post("/position-batches", async (req, res) => {
         message: "新增持仓批次成功", 
         id: batchResult.lastID,
         data: {
-          position_id: position.id
+          position_id: position.id,
+          selling_plan_id: sellingPlanId
         }
       });
     } catch (error) {
@@ -1035,7 +1083,17 @@ router.post("/positions/:id/sell", async (req, res) => {
   try {
     const db = await getDb();
     const { id } = req.params;
-    const { batch_id, quantity, price, sell_date, note, sell_fee } = req.body;
+    const {
+      batch_id,
+      quantity,
+      price,
+      sell_date,
+      note,
+      sell_fee,
+      sync_selling_plan,
+      selling_plan_id,
+      selling_batch_id
+    } = req.body;
     
     // 校验参数
     if (!batch_id || !quantity || price === undefined || price === null || !sell_date) {
@@ -1093,10 +1151,33 @@ router.post("/positions/:id/sell", async (req, res) => {
       const profit = sell_amount - parsedSellFee.value - sell_cost;
       
       const now = new Date().toISOString();
-      await db.run(
+      const sellInsert = await db.run(
         "INSERT INTO sell_records (category_name, object_name, variant_name, quantity, price, amount, cost, profit, sell_fee, sell_date, buy_date, batch_id, position_id, note, ended_position_id, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
         [position.category_name, position.object_name, position.variant_name, normalizedSellQuantity, price, sell_amount, sell_cost, profit, parsedSellFee.value, String(sell_date).trim(), batch.batch_date, batch_id, id, note, null, now, now]
       );
+
+      let syncedSellingPlanId: number | null = null;
+      let syncedSellingBatchId: string | null = null;
+      const shouldSyncSellingPlan = !(sync_selling_plan === false || sync_selling_plan === "false" || sync_selling_plan === 0 || sync_selling_plan === "0");
+      if (shouldSyncSellingPlan) {
+        const synced = await syncSellToSellingPlan(db, {
+          categoryName: position.category_name,
+          objectName: position.object_name,
+          variantName: position.variant_name || "",
+          sellQuantity: normalizedSellQuantity,
+          sellingPlanId: selling_plan_id,
+          sellingBatchId: selling_batch_id ? String(selling_batch_id) : null,
+          now
+        });
+        syncedSellingPlanId = synced.selling_plan_id;
+        syncedSellingBatchId = synced.selling_batch_id;
+        if (syncedSellingPlanId && await tableHasColumn(db, "sell_records", "source_selling_plan_id")) {
+          await db.run(
+            "UPDATE sell_records SET source_selling_plan_id = ?, source_selling_batch_id = ? WHERE id = ?",
+            [syncedSellingPlanId, syncedSellingBatchId, sellInsert.lastID]
+          );
+        }
+      }
       
       // 扣减批次剩余数量
       const new_remaining_quantity = roundQuantity(remainingQuantity - normalizedSellQuantity);
@@ -1207,7 +1288,9 @@ router.post("/positions/:id/sell", async (req, res) => {
           sell_amount,
           sell_cost,
           sell_fee: parsedSellFee.value,
-          profit
+          profit,
+          selling_plan_id: syncedSellingPlanId,
+          selling_batch_id: syncedSellingBatchId
         }
       });
     } catch (error) {
