@@ -5,6 +5,9 @@ import {
   parseYoupinTokenAuthStatus
 } from "../src/services/workspaceTaskCenterService";
 
+// CS2 日更已切 App 匿名行情，任务健康不再叠加 token 灯。
+// 这些 helper 仍给「更新 Token」入口用。
+
 const fakeJwt = (expSeconds: number) => {
   const header = Buffer.from(JSON.stringify({ alg: "none", typ: "JWT" })).toString("base64url");
   const payload = Buffer.from(JSON.stringify({ exp: expSeconds, jti: "test" })).toString("base64url");

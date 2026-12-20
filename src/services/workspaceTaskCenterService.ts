@@ -2,7 +2,6 @@ import getDb from "../config/database";
 import { buildWorkspaceFilter, normalizeWorkspace } from "../utils/workspace";
 import { WorkspaceCenterError } from "./workspaceCenterErrors";
 import { getFreshnessThresholdHours } from "../utils/taskSchedule";
-import { resolveYoupinToken } from "./youpinTokenStore";
 
 const COMPACT_RESULT_ARRAY_PREVIEW_LIMIT = 5;
 const COMPACT_RESULT_ARRAY_KEYS = new Set([
@@ -664,7 +663,6 @@ export const getTaskCenterHealth = async (workspaceInput: unknown) => {
   }
 
   const now = new Date();
-  const youpinToken = await resolveYoupinToken(db);
   const healthTasks = tasks.map((task: any) => {
     const taskRuns = runsByTaskKey.get(task.task_key) || [];
     const latestRun = taskRuns[0] || null;
@@ -694,8 +692,6 @@ export const getTaskCenterHealth = async (workspaceInput: unknown) => {
       }
       : null;
     let health = getHealthStatus(task, latestRun, lastSuccessRun, now);
-    const isYoupinCs2Task = task.task_key === "youpin_cs2_price_update" || task.task_type === "youpin_cs2_price_update";
-    const authStatus = isYoupinCs2Task ? parseYoupinTokenAuthStatus(youpinToken, now) : null;
     if (
       sourceMappingSummary
       && (health.severity === "ok" || health.severity === "info")
@@ -716,9 +712,6 @@ export const getTaskCenterHealth = async (workspaceInput: unknown) => {
         severity: "warning",
         reason: `脚本近期能跑通，但距上次有效写入已 ${freshness.age_hours} 小时（阈值 ${freshness.threshold_hours} 小时）`
       };
-    }
-    if (authStatus && Number(task.enabled) === 1) {
-      health = elevateHealthWithYoupinAuth(health, authStatus);
     }
 
     return {
@@ -752,8 +745,7 @@ export const getTaskCenterHealth = async (workspaceInput: unknown) => {
       freshness,
       recent_failures: recentFailures,
       source_mapping: sourceMappingSummary,
-      data_summary: dataSummary,
-      ...(authStatus ? { auth_status: authStatus } : {})
+      data_summary: dataSummary
     };
   });
 

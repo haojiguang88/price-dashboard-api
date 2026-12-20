@@ -2,8 +2,9 @@
 # -*- coding: utf-8 -*-
 """悠悠有品 CS2 流通款日更：在售底价、求购顶、在售/求购件数。
 
-只读采集。凭证只读环境变量 YOUPIN_TOKEN。SKU 按 template + 磨损档，不接贴纸唯一件。
-最后一行 stdout 输出任务中心 JSON。
+只读采集。2026-12-20 起改走 App 匿名接口（api.youpin898.com）：行情读接口无需登录、
+无 token 过期问题；signature 头服务端不校验；限流按路径计分，触发 85100 自动退避重试。
+SKU 按 template + 磨损档，不接贴纸唯一件。最后一行 stdout 输出任务中心 JSON。
 """
 
 from __future__ import annotations
@@ -13,8 +14,10 @@ import base64
 import json
 import os
 import sqlite3
+import ssl
 import sys
 import time
+import uuid
 from datetime import datetime
 from pathlib import Path
 from typing import Any
@@ -35,11 +38,17 @@ SOURCE_KEY = "youpin_cs2"
 SOURCE_NAME = "悠悠有品"
 GAME_ID = "730"
 DEFAULT_INTERVAL_SEC = 4.0
-TEMPLATE_SEARCH_URL = "https://pc-api.youpin898.com/api/homepage/pc/goods/market/querySaleTemplate"
-LENOVO_SEARCH_URL = "https://pc-api.youpin898.com/api/homepage/pc/goods/market/lenovoSearch"
-TEMPLATE_DETAIL_URL = "https://pc-api.youpin898.com/api/homepage/pc/goods/market/queryTemplateDetail"
-ONSALE_LIST_URL = "https://pc-api.youpin898.com/api/homepage/pc/goods/market/queryOnSaleCommodityList"
-PURCHASE_URL = "https://pc-api.youpin898.com/api/youpin/bff/trade/purchase/order/getTemplatePurchaseOrderListPC"
+APP_BASE = "https://api.youpin898.com"
+APP_SEARCH_URL = APP_BASE + "/api/homepage/search/new/list"
+APP_DETAIL_URL = APP_BASE + "/api/homepage/v2/detail/template/info/simple"
+APP_PURCHASE_URL = APP_BASE + "/api/youpin/bff/trade/purchase/order/getTemplatePurchaseOrderPageList"
+# App 端设备头三件套（来自 P6 实机抓包；requestTag 每次随机合成即可通过网关）
+APP_DEVICE_ID = "aydJlduNuQ4DAGUE6yO24pMv"
+APP_UK = "5I6GVGQh7WehCuztY6104tKOg0ioWhcH4y0DGISzlZZb2FoHPsEHJGyd78VuWYH1I"
+APP_DEVICE_UK = "5I6GJmfeiwmBa8o14ae2jWZSDgl9Qc8jmGgY4nkmGaabhnUktjKMIgHIJvFNvtl1O"
+RATE_LIMIT_CODE = 85100
+RATE_LIMIT_BACKOFF_SEC = 75
+RATE_LIMIT_RETRIES = 2
 LOGIN_CODES = {84103, 84101, 401, 403, 2002, "84103", "84101", "401", "403", "2002"}
 DEFAULT_DB_PATH = (
     os.environ.get("BUSINESS_DB_PATH")
@@ -124,58 +133,71 @@ def jwt_exp_unix(token: str) -> int | None:
 
 
 def collection_auth_failed(matched: list[str], targets: list[dict[str, Any]], source_errors: list[dict[str, Any]]) -> str | None:
-    login_hits = [
-        err
-        for err in source_errors
-        if is_youpin_login_error(YoupinError(str(err.get("message") or "")))
-    ]
-    if login_hits:
-        return "悠悠登录已失效或被顶号，请在电脑网页登录后更新 YOUPIN_TOKEN。"
     if len(targets) >= 3 and len(matched) * 2 < len(targets):
         return (
             f"悠悠匹配过低（{len(matched)}/{len(targets)}），"
-            "请检查 YOUPIN_TOKEN 是否过期或被顶号。"
+            "请检查网络出口或稍后重跑（App 匿名接口偶发按路径限流）。"
         )
     return None
 
 
-def youpin_headers(token: str) -> dict[str, str]:
-    version = str(os.environ.get("YOUPIN_APP_VERSION") or "5.26.0").strip() or "5.26.0"
-    headers = {
-        "Accept": "application/json, text/plain, */*",
-        "Accept-Encoding": "identity",
-        "Accept-Language": "zh-CN,zh;q=0.9",
+def youpin_headers(token: str = "") -> dict[str, str]:
+    version = str(os.environ.get("YOUPIN_APP_VERSION") or "5.52.3").strip() or "5.52.3"
+    device_id = str(os.environ.get("YOUPIN_DEVICE_ID") or APP_DEVICE_ID).strip()
+    uk = str(os.environ.get("YOUPIN_UK") or APP_UK).strip()
+    device_uk = str(os.environ.get("YOUPIN_DEVICE_UK") or APP_DEVICE_UK).strip()
+    tag = uuid.uuid4().hex.upper()
+    return {
+        "Content-Type": "application/json; charset=utf-8",
+        "User-Agent": f"Android/15 official com.uu898.uuhavequality/{version} okhttp/4.9.3",
+        "Gameid": GAME_ID,
+        "platform": "android",
         "App-Version": version,
-        "AppVersion": version,
-        "appType": "1",
-        "authorization": token,
-        "Content-Type": "application/json",
-        "Origin": "https://www.youpin898.com",
-        "Referer": "https://www.youpin898.com/",
-        "platform": "pc",
-        "secret-v": "h5_v1",
-        "User-Agent": (
-            "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 "
-            "(KHTML, like Gecko) Chrome/157.0.0.0 Safari/537.36"
+        "AppType": "4",
+        "package-type": "uuyp",
+        "deviceType": "0",
+        "deviceChannel": "tencent",
+        "currentTheme": "Dark",
+        "Content-Encoding": "gzip",
+        "deviceBrand": "",
+        "DeviceToken": device_id,
+        "DeviceId": device_id,
+        "requestTag": tag,
+        "uk": uk,
+        "deviceUk": device_uk,
+        "Device-Info": json.dumps(
+            {
+                "deviceType": "Pixel6",
+                "systemName ": "Android",
+                "hasSteamApp": 0,
+                "deviceId": device_id,
+                "requestTag": tag,
+                "systemVersion": "15",
+            },
+            ensure_ascii=False,
+            separators=(",", ":"),
         ),
     }
-    device_id = str(os.environ.get("YOUPIN_DEVICE_ID") or "").strip()
-    device_uk = str(os.environ.get("YOUPIN_DEVICE_UK") or "").strip()
-    uk = str(os.environ.get("YOUPIN_UK") or "").strip()
-    if device_id:
-        headers["deviceId"] = device_id
-    if device_uk:
-        headers["deviceUk"] = device_uk
-    if uk:
-        headers["uk"] = uk
-    return headers
 
 
-def post_json(url: str, body: dict[str, Any], token: str, timeout: int = 25) -> dict[str, Any]:
-    payload = json.dumps(body, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
-    request = Request(url, data=payload, headers=youpin_headers(token), method="POST")
+def _ssl_context() -> ssl.SSLContext:
+    """系统 python3 的 urllib 常拿不到 CA；certifi 优先，退回系统 pem。"""
     try:
-        with urlopen(request, timeout=timeout) as response:
+        import certifi
+
+        return ssl.create_default_context(cafile=certifi.where())
+    except Exception:
+        for pem in ("/etc/ssl/cert.pem", "/private/etc/ssl/cert.pem"):
+            if os.path.exists(pem):
+                return ssl.create_default_context(cafile=pem)
+    return ssl.create_default_context()
+
+
+def post_json_once(url: str, body: dict[str, Any], timeout: int = 25) -> dict[str, Any]:
+    payload = json.dumps(body, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+    request = Request(url, data=payload, headers=youpin_headers(), method="POST")
+    try:
+        with urlopen(request, timeout=timeout, context=_ssl_context()) as response:
             raw = response.read().decode("utf-8")
     except HTTPError as exc:
         body_text = ""
@@ -183,8 +205,8 @@ def post_json(url: str, body: dict[str, Any], token: str, timeout: int = 25) -> 
             body_text = exc.read().decode("utf-8")
         except Exception:
             body_text = ""
-        if exc.code in (401, 403):
-            raise YoupinError("悠悠登录失效或被拒绝，请更新 YOUPIN_TOKEN。") from None
+        if exc.code == 429:
+            return {"code": RATE_LIMIT_CODE, "msg": "系统繁忙,请稍后再试"}
         snippet = body_text[:180].replace("\n", " ")
         raise YoupinError(f"悠悠接口 HTTP {exc.code}：{snippet or url}") from None
     except URLError as exc:
@@ -195,6 +217,17 @@ def post_json(url: str, body: dict[str, Any], token: str, timeout: int = 25) -> 
         raise YoupinError("悠悠接口返回不是 JSON。") from exc
     if not isinstance(data, dict):
         raise YoupinError("悠悠接口返回格式异常。")
+    return data
+
+
+def post_json(url: str, body: dict[str, Any], token: str = "", timeout: int = 25) -> dict[str, Any]:
+    """带 85100 退避重试的 App 接口调用（限流按路径计分，冷却约 1 分钟自愈）。"""
+    data = post_json_once(url, body, timeout=timeout)
+    retries = 0
+    while youpin_code(data) == RATE_LIMIT_CODE and retries < RATE_LIMIT_RETRIES:
+        retries += 1
+        time.sleep(RATE_LIMIT_BACKOFF_SEC)
+        data = post_json_once(url, body, timeout=timeout)
     return data
 
 
@@ -219,9 +252,9 @@ def ensure_youpin_ok(payload: dict[str, Any], stage: str) -> None:
     code = youpin_code(payload)
     message = youpin_message(payload)
     if is_youpin_login_code(code) or "登录" in message:
-        raise YoupinError("悠悠需要登录，请在电脑端复制 Authorization 到 YOUPIN_TOKEN。")
-    if code in (85100, "85100") or "版本过低" in message:
-        raise YoupinError("悠悠把请求拦了，请同时配置 YOUPIN_UK、YOUPIN_DEVICE_UK、YOUPIN_DEVICE_ID。")
+        raise YoupinError("悠悠接口返回登录态异常（App 匿名接口正常不需要登录）。")
+    if code in (RATE_LIMIT_CODE, str(RATE_LIMIT_CODE)) or "版本过低" in message:
+        raise YoupinError("悠悠接口限流（85100），退避重试后仍失败，请加大 --interval 或稍后重跑。")
     if code not in (0, "0", 200, "200", None):
         raise YoupinError(f"{stage}未成功，业务码 {code}{('：' + message) if message else ''}。")
 
@@ -237,6 +270,8 @@ def iter_rows(payload: dict[str, Any]) -> list[dict[str, Any]]:
         "CommodityList",
         "PurchaseList",
         "purchaseOrderResponseList",
+        "responseList",
+        "commodityTemplateList",
         "Items",
         "list",
         "records",
@@ -304,7 +339,7 @@ def payload_data_dict(payload: dict[str, Any]) -> dict[str, Any]:
 
 def extract_template_info(detail: dict[str, Any]) -> dict[str, Any] | None:
     data = payload_data_dict(detail)
-    info = data.get("templateInfo") or data.get("TemplateInfo")
+    info = data.get("TemplateInfo") or data.get("templateInfo")
     if isinstance(info, dict):
         return info
     rows = iter_rows(detail)
@@ -337,7 +372,7 @@ def parse_template_quote(item: dict[str, Any]) -> dict[str, Any]:
             or item.get("MarketHashName")
             or ""
         ).strip(),
-        "price": as_number(item.get("Price") or item.get("price") or item.get("MinSellPrice") or item.get("SellPrice")),
+        "price": as_number(item.get("Price") or item.get("price") or item.get("MinPrice") or item.get("MinSellPrice") or item.get("SellPrice")),
         "on_sale": as_int(item.get("OnSaleCount") or item.get("onSaleCount") or item.get("SellNum") or item.get("OnSaleNum")),
         "purchase_price": as_number(
             item.get("PurchasePrice")
@@ -731,30 +766,19 @@ class YoupinClient:
                 raise YoupinError("fixture.templates 格式异常。")
             return payload
         self._pace()
-        if not str(os.environ.get("YOUPIN_UK") or "").strip():
-            raise YoupinError("缺少 YOUPIN_UK。请从网页请求头复制 uk、deviceUk、deviceId。")
         query = target.get("query") or target["market_hash_name"]
         body = {
-            "gameId": GAME_ID,
-            "listType": "10",
-            "listSortType": 0,
-            "sortType": 0,
-            "pageSize": 20,
-            "pageIndex": 1,
+            "filterMap": {},
+            "gameId": int(GAME_ID),
             "keyWords": query,
+            "listSortType": 0,
+            "listType": 10,
+            "pageCode": "MARKET_PAGE_BUY_COMMODITY_PAGE",
+            "pageIndex": 1,
+            "pageSize": 20,
         }
-        payload = post_json(TEMPLATE_SEARCH_URL, body, self.token)
-        ensure_youpin_ok(payload, "悠悠在售模板搜索")
-        return payload
-
-    def search_lenovo(self, target: dict[str, Any]) -> dict[str, Any]:
-        if self.fixture:
-            payload = self.fixture.get("lenovo") or {}
-            return payload if isinstance(payload, dict) else {}
-        self._pace()
-        query = target.get("query") or target["market_hash_name"]
-        payload = post_json(LENOVO_SEARCH_URL, {"keyWords": query, "listType": 10}, self.token)
-        ensure_youpin_ok(payload, "悠悠联想搜索")
+        payload = post_json(APP_SEARCH_URL, body, self.token)
+        ensure_youpin_ok(payload, "悠悠市场搜索")
         return payload
 
     def _fixture_lookup(self, group: str, template_id: str) -> dict[str, Any] | None:
@@ -776,88 +800,55 @@ class YoupinClient:
             detail = self._fixture_lookup("template_details", template_id) or self._fixture_lookup(
                 "templateDetails", template_id
             )
-            onsale = self._fixture_lookup("onsale", template_id)
-            if not isinstance(detail, dict) or not isinstance(onsale, dict):
+            if not isinstance(detail, dict):
+                templates = self.fixture.get("templates")
+                if isinstance(templates, dict):
+                    return pick_template(iter_rows(templates), target)
                 return None
         else:
             self._pace()
-            detail = post_json(
-                TEMPLATE_DETAIL_URL,
-                {"gameId": GAME_ID, "listType": "10", "templateId": str(template_id)},
-                self.token,
-            )
+            version = str(os.environ.get("YOUPIN_APP_VERSION") or "5.52.3").strip() or "5.52.3"
+            body = {
+                "appVersion": version,
+                "gameId": int(GAME_ID),
+                "pageSourceCode": "PG3000003",
+                "preSalePageSourceCode": "PG2000001",
+                "supportFilterShowName": 3,
+                "templateId": int(template_id) if template_id.isdigit() else template_id,
+            }
+            detail = post_json(APP_DETAIL_URL, body, self.token)
             ensure_youpin_ok(detail, "悠悠模板详情")
-            self._pace()
-            onsale = post_json(
-                ONSALE_LIST_URL,
-                {
-                    "gameId": GAME_ID,
-                    "listType": "10",
-                    "templateId": str(template_id),
-                    "pageIndex": 1,
-                    "pageSize": 5,
-                    "listSortType": 1,
-                    "sortType": 0,
-                },
-                self.token,
-            )
-            ensure_youpin_ok(onsale, "悠悠在售底价")
         template_info = extract_template_info(detail)
-        if template_info is not None and not template_info_matches_target(template_info, target):
+        if template_info is None or not template_names(template_info):
             return None
-        rows = iter_rows(onsale)
-        if not rows:
+        if not template_info_matches_target(template_info, target):
             return None
-        first = rows[0]
-        info_names = template_names(template_info) if template_info else []
-        sale_names = template_names(first)
-        names = []
-        seen_names = set()
-        for name in info_names + sale_names:
-            if name and name not in seen_names:
-                seen_names.add(name)
-                names.append(name)
-        hash_name = (
-            (template_info_hash_name(template_info) if template_info else "")
-            or template_info_hash_name(first)
-            or str(target.get("market_hash_name") or "")
-        ).strip()
-        total = as_int(onsale.get("TotalCount") or onsale.get("totalCount"))
-        data = payload_data_dict(onsale)
-        if total is None:
-            total = as_int(data.get("TotalCount") or data.get("totalCount") or data.get("total"))
+        names = template_names(template_info)
+        hash_name = template_info_hash_name(template_info) or str(target.get("market_hash_name") or "")
         return {
-            "template_id": template_id,
+            "template_id": str(template_info.get("Id") or template_id).strip() or template_id,
             "name": names[0] if names else str(target.get("market_hash_name") or ""),
             "names": names or [str(target.get("market_hash_name") or "")],
             "hash_name": hash_name,
-            "price": as_number(first.get("price") or first.get("Price") or first.get("MinSellPrice")),
-            "on_sale": total if total is not None else as_int(first.get("OnSaleCount") or first.get("onSaleCount")),
+            "price": as_number(template_info.get("MinPrice")),
+            "on_sale": as_int(template_info.get("OnSaleCount")),
             "purchase_price": None,
-            "on_purchase": None,
-            "raw": first,
+            "on_purchase": as_int(template_info.get("PurchaseCount")),
+            "raw": template_info,
         }
 
     def resolve_quote(self, target: dict[str, Any]) -> dict[str, Any] | None:
-        quote = None
+        template_id = str(target.get("template_id") or "").strip()
+        if template_id:
+            # App 详情接口一个调用即含 MinPrice/OnSaleCount/PurchaseCount，优先走它
+            return self.quote_by_template_id(target)
         try:
             payload = self.search_templates(target)
-            quote = pick_template(iter_rows(payload), target)
-        except YoupinError as exc:
-            if not (is_youpin_login_error(exc) and target.get("template_id") and not self.fixture):
+            return pick_template(iter_rows(payload), target)
+        except YoupinError:
+            if self.fixture:
                 raise
-        if quote is None and str(target.get("template_id") or "").strip():
-            quote = self.quote_by_template_id(target)
-        elif quote is None and not self.fixture:
-            try:
-                payload = self.search_lenovo(target)
-                quote = pick_template(iter_rows(payload), target)
-            except YoupinError as extra:
-                if not is_youpin_login_error(extra):
-                    raise
-            if quote is None:
-                quote = self.quote_by_template_id(target)
-        return quote
+            return None
 
     def _fixture_purchase_payload(self, template_id: str, page_index: int) -> dict[str, Any] | None:
         purchases = self.fixture.get("purchases") if self.fixture else None
@@ -887,9 +878,9 @@ class YoupinClient:
         if self.fixture:
             return self._fixture_purchase_payload(template_id, page_index)
         template_value: Any = int(template_id) if str(template_id).isdigit() else template_id
-        body = {"templateId": template_value, "pageIndex": page_index, "pageSize": 20}
+        body = {"templateId": template_value, "pageIndex": page_index, "pageSize": 20, "showMaxPriceFlag": False}
         self._pace()
-        return post_json(PURCHASE_URL, body, self.token)
+        return post_json(APP_PURCHASE_URL, body, self.token)
 
     def purchase_book(self, template_id: str, ask_price=None) -> dict[str, Any] | None:
         if not template_id:
@@ -1036,25 +1027,8 @@ def main() -> int:
         return emit({"success": False, "message": f"数据库不存在：{db_path}"}, 1)
 
     fixture = load_fixture(args.fixture) if args.fixture else None
+    # App 匿名接口（api.youpin898.com）行情读无需登录；token 仅保留兼容旧环境，不再必需
     token = read_token()
-    if fixture is None and not token:
-        return emit(
-            {
-                "success": False,
-                "message": "未配置 YOUPIN_TOKEN。在悠悠有品网页登录后，把请求头 Authorization 整段贴到环境变量再跑。",
-            },
-            1,
-        )
-    if fixture is None:
-        exp = jwt_exp_unix(token)
-        if exp is not None and time.time() >= exp:
-            return emit(
-                {
-                    "success": False,
-                    "message": "YOUPIN_TOKEN 已过期，请在电脑网页登录悠悠有品后，把最新 Authorization 更新到环境变量。",
-                },
-                1,
-            )
 
     enabled_objects = load_enabled_objects(str(db_path), args.category)
     if not enabled_objects:
