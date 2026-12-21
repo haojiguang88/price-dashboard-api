@@ -14,8 +14,12 @@ import {
 } from "./config/serverSecurity";
 import { getExpectedMigrationIds, runMigrations } from "./migrations";
 import { cleanupTaskCenterStartupState, startTaskCenterScheduler } from "./services/taskCenterScheduler";
+import { startDatabaseMaintenanceScheduler } from "./services/databaseMaintenanceScheduler";
 import { hydrateRuntimeYoupinToken } from "./services/youpinTokenStore";
-import { startSignalCollectorScheduler } from "./services/signal/signalCollectorScheduler";
+import {
+  shouldStartSignalCollector,
+  startSignalCollectorScheduler
+} from "./services/signal/signalCollectorScheduler";
 import { registerApiRoutes } from "./routes/apiRouteRegistry";
 import {
   registerProtectedAuthRoutes,
@@ -174,8 +178,15 @@ initDatabase().then(() => {
       console.warn("Development API is explicitly bound to a non-loopback HOST");
     }
     startTaskCenterScheduler();
-    // 线报采集调度：三个公开源按各自节拍轮询，失败退避、连续失败自动暂停，不影响主 API。
-    void startSignalCollectorScheduler();
+    startDatabaseMaintenanceScheduler();
+    // 线报采集调度仅限本地模式，防止线上远程部署误开导致磁盘暴涨。
+    if (shouldStartSignalCollector(securityConfig.deploymentMode)) {
+      void startSignalCollectorScheduler();
+    } else {
+      console.log(
+        `[signal] 采集调度已跳过 (deploymentMode=${securityConfig.deploymentMode})`
+      );
+    }
   });
 }).catch((error) => {
   const errorMessage = error instanceof Error ? error.message : "Unknown startup error";

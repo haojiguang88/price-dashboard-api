@@ -219,6 +219,14 @@ const loadSources = async (): Promise<boolean> => {
   return runtimeBySource.size > 0;
 };
 
+export const shouldStartSignalCollector = (
+  deploymentMode: string,
+  env: NodeJS.ProcessEnv = process.env
+): boolean => {
+  if (deploymentMode !== "local") return false;
+  return String(env.SIGNAL_COLLECTOR_DISABLED || "").trim() !== "1";
+};
+
 export const startSignalCollectorScheduler = async () => {
   if (timer) return;
   stopping = false;
