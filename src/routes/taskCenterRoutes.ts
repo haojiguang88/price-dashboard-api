@@ -39,6 +39,8 @@ type TaskRow = {
 
 const lastScheduledRunByTaskWindow = new Map<string, string>();
 const DEFAULT_TASK_TIMEOUT_MS = 30 * 60 * 1000;
+const MIN_RETRY_AFTER_MINUTES = 10;
+const MAX_RETRY_AFTER_MINUTES = 24 * 60;
 const RUNTIME_TASK_WORKSPACE: WorkspaceKey = 'business';
 
 function getTaskDomain(task: Partial<TaskRow>) {
@@ -79,6 +81,13 @@ function getTaskExecutionTimeoutMs(config: any) {
       ? configuredMinutes * 60 * 1000
       : DEFAULT_TASK_TIMEOUT_MS;
   return Math.min(Math.max(Math.floor(raw), 60 * 1000), 6 * 60 * 60 * 1000);
+}
+
+function getRetryAfterMinutes(config: any) {
+  return Math.min(
+    Math.max(Number(config.retry_after_minutes || config.retry_interval_minutes || 30), MIN_RETRY_AFTER_MINUTES),
+    MAX_RETRY_AFTER_MINUTES
+  );
 }
 
 function getDateKey(now = new Date()) {
@@ -150,10 +159,7 @@ function hasRunInScheduleWindow(task: TaskRow, now = new Date()) {
   if (!due || lastRunAt < due) return false;
 
   if (task.last_status === 'error' || retryableSkipped) {
-    const retryAfterMinutes = Math.min(
-      Math.max(Number(config.retry_after_minutes || config.retry_interval_minutes || 30), 10),
-      180
-    );
+    const retryAfterMinutes = getRetryAfterMinutes(config);
     return now.getTime() - lastRunAt.getTime() < retryAfterMinutes * 60 * 1000;
   }
 
@@ -641,10 +647,7 @@ async function runPreciousMetalMarketUpdate(config: any, timeoutMs: number, task
   parsed.freshness = freshness;
 
   if (config.require_current_date === true && !freshness.is_fresh) {
-    const retryAfterMinutes = Math.min(
-      Math.max(Number(config.retry_after_minutes || config.retry_interval_minutes || 30), 10),
-      180
-    );
+    const retryAfterMinutes = getRetryAfterMinutes(config);
     parsed.status = 'skipped';
     parsed.message = `${taskName}：来源尚未更新到 ${freshness.expected_date}（${freshnessText}），${retryAfterMinutes}分钟后自动重试`;
     return {

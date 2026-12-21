@@ -16867,6 +16867,37 @@ ${marker}：大网红本人亲自上阵、加价卖货。币圈一批大佬反�
       await ensureMigrationColumn(db, 'sell_records', 'source_selling_plan_id', 'INTEGER');
       await ensureMigrationColumn(db, 'sell_records', 'source_selling_batch_id', 'TEXT');
     }
+  },
+  {
+    id: '20261221_001_youpin_cs2_daily_timeout_and_retry',
+    name: 'Youpin CS2 daily task: 45-minute timeout and 12-hour retry cooldown',
+    run: async (db) => {
+      if (!(await migrationTableExists(db, 'task_center_tasks'))) return;
+      const row = await dbGet<{ config_json?: string | null }>(
+        db,
+        'SELECT config_json FROM task_center_tasks WHERE task_key = ? LIMIT 1',
+        [YOUPIN_CS2_TASK_KEY]
+      );
+      if (!row) return;
+      let config: Record<string, unknown> = {};
+      try {
+        const parsed = JSON.parse(String(row.config_json || '{}'));
+        if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+          config = parsed as Record<string, unknown>;
+        }
+      } catch {
+        config = {};
+      }
+      config.task_timeout_minutes = 45;
+      config.retry_after_minutes = 720;
+      await dbRun(
+        db,
+        `UPDATE task_center_tasks
+         SET config_json = ?, updated_at = CURRENT_TIMESTAMP
+         WHERE task_key = ?`,
+        [JSON.stringify(config), YOUPIN_CS2_TASK_KEY]
+      );
+    }
   }
 ];
 
