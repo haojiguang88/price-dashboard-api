@@ -1,11 +1,19 @@
 import express from 'express';
 import getDb from '../config/database';
 import { getCategorySellFeeRate } from '../constants/tradingFeePolicy';
+import {
+  loadPreciousMetalLatestSignals,
+  type PreciousMetalLatestSignal
+} from '../services/preciousMetalLatestSignal';
 
 const router = express.Router();
 
-const DUAL_SCORE_MODEL_VERSION = 'dual-score-v6';
+const DUAL_SCORE_MODEL_VERSION = 'dual-score-v8';
 const ABSOLUTE_ELASTICITY_REFERENCE_RATE = 30;
+export const ELASTICITY_LOW_POSITION_THRESHOLD = 30;
+export const ELASTICITY_STALE_DAYS_THRESHOLD = 7;
+export const ELASTICITY_POSITION_WINDOW_DAYS = 60;
+export const ELASTICITY_SWING_WINDOW_DAYS = 180;
 
 export const DEFAULT_ELASTICITY_SIDEWAYS_MODE = 'percent';
 export const DEFAULT_ELASTICITY_SIDEWAYS_THRESHOLD_PERCENT = 2;
@@ -119,6 +127,80 @@ const subtractIsoDays = (isoDate: string, days: number) => {
   const date = new Date(`${isoDate}T00:00:00.000Z`);
   date.setUTCDate(date.getUTCDate() - days);
   return date.toISOString().slice(0, 10);
+};
+
+const diffIsoDays = (fromDate: string, toDate: string): number => {
+  if (!fromDate || !toDate) return 0;
+  const fromMs = Date.parse(`${fromDate.slice(0, 10)}T00:00:00.000Z`);
+  const toMs = Date.parse(`${toDate.slice(0, 10)}T00:00:00.000Z`);
+  if (!Number.isFinite(fromMs) || !Number.isFinite(toMs)) return 0;
+  return Math.max(0, Math.round((toMs - fromMs) / (24 * 60 * 60 * 1000)));
+};
+
+export const smoothPricesWith3DayMedian = (prices: number[]): number[] => {
+  if (prices.length < 5) return prices;
+  return prices.map((price, index) => {
+    if (index === 0 || index === prices.length - 1) return price;
+    return median([prices[index - 1], price, prices[index + 1]]);
+  });
+};
+
+export const detectLongTermMonthlyDowntrend = (
+  dates: string[],
+  prices: number[]
+): { isDowntrend: boolean; monthlyMedians: Array<{ month: string; median: number }> } => {
+  const byMonth = new Map<string, number[]>();
+  for (let i = 0; i < dates.length; i++) {
+    const month = String(dates[i] || '').slice(0, 7);
+    if (!month || !Number.isFinite(prices[i])) continue;
+    const list = byMonth.get(month) || [];
+    list.push(prices[i]);
+    byMonth.set(month, list);
+  }
+  const monthlyMedians = Array.from(byMonth.entries())
+    .sort((a, b) => a[0].localeCompare(b[0]))
+    .map(([month, values]) => ({ month, median: median(values) }));
+
+  if (monthlyMedians.length < 4) {
+    return { isDowntrend: false, monthlyMedians };
+  }
+  const recent4 = monthlyMedians.slice(-4);
+  const stepDownCount = [0, 1, 2].filter(i => recent4[i + 1].median < recent4[i].median * 0.995).length;
+  const totalDropRate = recent4[0].median > 0
+    ? ((recent4[0].median - recent4[3].median) / recent4[0].median) * 100
+    : 0;
+  // 条件1：近4个月连续3次月度中枢阶梯下移且累计跌幅 >= 15%（典型如 Hello Kitty）
+  // 条件2：近4个月累计中枢崩塌 >= 25% 且最近1个月仍低于前3个月最高中枢 >= 25%（典型如 飞行员/大米兰/MOKOKO 等大中枢破位）
+  const recent3Peak = Math.max(recent4[0].median, recent4[1].median, recent4[2].median);
+  const dropFromRecent3Peak = recent3Peak > 0
+    ? ((recent3Peak - recent4[3].median) / recent3Peak) * 100
+    : 0;
+  const isStrictStepDown = stepDownCount === 3 && totalDropRate >= 15;
+  const isStructuralCollapse = totalDropRate >= 25 && dropFromRecent3Peak >= 25 && recent4[3].median <= recent4[2].median * 1.02;
+  const isDowntrend = isStrictStepDown || isStructuralCollapse;
+  return { isDowntrend, monthlyMedians };
+};
+
+export const detectFallingKnife = (recentPrices: number[]): boolean => {
+  if (recentPrices.length < 4) return false;
+  const current = recentPrices[recentPrices.length - 1];
+  const prev = recentPrices[recentPrices.length - 2];
+  const recentMin = Math.min(...recentPrices);
+  // 当前价仍在下探近窗口最低点且未止跌（今日继续低于前一日）
+  return current <= recentMin * 1.005 && current < prev;
+};
+
+export const detectRecentSpikePullback = (recentPrices: number[]): boolean => {
+  if (recentPrices.length < 5) return false;
+  const current = recentPrices[recentPrices.length - 1];
+  const recentMax = Math.max(...recentPrices);
+  const recentMin = Math.min(...recentPrices);
+  if (!(recentMin > 0) || !(recentMax > 0)) return false;
+  const peakIndex = recentPrices.lastIndexOf(recentMax);
+  const daysFromPeak = recentPrices.length - 1 - peakIndex;
+  const spikeRatio = recentMax / recentMin;
+  const pullbackFromPeak = (recentMax - current) / recentMax;
+  return spikeRatio >= 1.35 && pullbackFromPeak >= 0.15 && daysFromPeak >= 1 && daysFromPeak <= 12;
 };
 
 const calculateStrengthStructureMetrics = (prices: number[]) => {
@@ -263,8 +345,12 @@ const calculatePriceChanges = (prices: number[]) => {
   return changes;
 };
 
-export const calculateSwingMetrics = (prices: number[], categoryName: string) => {
-  const meaningfulThresholdRate = getMeaningfulSwingThresholdRate(categoryName);
+export const calculateSwingMetrics = (
+  prices: number[],
+  categoryName: string,
+  meaningfulThresholdOverride?: number
+) => {
+  const meaningfulThresholdRate = meaningfulThresholdOverride ?? getMeaningfulSwingThresholdRate(categoryName);
   const effectiveSwingTargetRate = getEffectiveSwingTargetRate(categoryName);
   const minimumTradableRangeAmount = getMinimumTradableRangeAmount(categoryName);
   const minimumTradableRangeRate = getMinimumTradableRangeRate(categoryName);
@@ -1021,7 +1107,14 @@ const buildStrategyAssessment = ({
   tradableSpaceHint,
   positionRate,
   lowTrend,
-  highTrend
+  highTrend,
+  isStale = false,
+  daysSinceLatest = 0,
+  latestDate = '',
+  isFallingKnife = false,
+  isLongTermDowntrend = false,
+  recentSpikePullback = false,
+  preciousMetalSignal = null
 }: {
   recordCount: number;
   strengthScore: number;
@@ -1032,61 +1125,110 @@ const buildStrategyAssessment = ({
   positionRate: number;
   lowTrend: string;
   highTrend: string;
+  isStale?: boolean;
+  daysSinceLatest?: number;
+  latestDate?: string;
+  isFallingKnife?: boolean;
+  isLongTermDowntrend?: boolean;
+  recentSpikePullback?: boolean;
+  preciousMetalSignal?: PreciousMetalLatestSignal | null;
 }) => {
+  if (preciousMetalSignal) {
+    return {
+      strategy_tag: preciousMetalSignal.mapped_strategy_tag,
+      strategy_hint: preciousMetalSignal.reason,
+      is_bottom_testing: false
+    };
+  }
+
+  if (isStale) {
+    return {
+      strategy_tag: '样本待积累',
+      strategy_hint: `最新价格已过期 ${daysSinceLatest} 天（最后更新 ${latestDate || '未知'}），暂不作为低位机会。`,
+      is_bottom_testing: false
+    };
+  }
+
   if (recordCount < 4) {
     return {
       strategy_tag: '样本待积累',
-      strategy_hint: '价格记录太少，暂不按强度或弹性安排批量动作。'
+      strategy_hint: '价格记录太少，暂不按强度或弹性安排批量动作。',
+      is_bottom_testing: false
+    };
+  }
+
+  if (isLongTermDowntrend) {
+    return {
+      strategy_tag: elasticityScore >= 60 ? '高弹性阴跌观察' : '单边阴跌排后',
+      strategy_hint: '月度价格中枢连续多月阶梯下移（长周期阴跌），不按低位弹性机会处理，先等中枢企稳。',
+      is_bottom_testing: true
     };
   }
 
   if (completedSwingCount > 0 && !tradableSpacePassed) {
     return {
       strategy_tag: '低优先级',
-      strategy_hint: `${tradableSpaceHint} 暂不占用批量资金。`
+      strategy_hint: `${tradableSpaceHint} 暂不占用批量资金。`,
+      is_bottom_testing: false
     };
   }
 
+  const spikeNote = recentSpikePullback
+    ? ' ⚠ 近30天刚出现急拉尖峰回落，注意区分团队派发与真实低位。'
+    : '';
+
   const isDownTrend = lowTrend.includes('下移') && highTrend.includes('下移');
-  if (isDownTrend && positionRate < 40) {
+  const isBottomTesting = (isDownTrend || isFallingKnife) && positionRate < ELASTICITY_LOW_POSITION_THRESHOLD;
+
+  // 低/中弹性且仍在阴跌探底的，直接拦在阴跌排后，绝不接飞刀
+  if (isBottomTesting && elasticityScore < 60) {
     return {
-      strategy_tag: elasticityScore >= 60 ? '高弹性阴跌观察' : '单边阴跌排后',
-      strategy_hint: '弹性不能覆盖高低点同步下移，先等止跌和低点不再下移，不接飞刀。'
+      strategy_tag: '单边阴跌排后',
+      strategy_hint: `弹性不足且近期仍在下探新低/重心下移，不接飞刀。${spikeNote}`,
+      is_bottom_testing: true
     };
   }
 
   if (elasticityScore >= 60) {
-    if (positionRate < 40) {
+    if (positionRate < ELASTICITY_LOW_POSITION_THRESHOLD) {
       return {
         strategy_tag: '高弹性低位候选',
-        strategy_hint: '具备重复波段空间且当前偏低，可进入批量拿货观察，仍需核对成交和供给。'
+        strategy_hint: isBottomTesting
+          ? `↓探底中：已回落至近60天低位区且近半年具备强弹性，但尚未完全止跌，适合结合盘口按计划分批观察，切忌重仓梭哈。${spikeNote}`
+          : `近60天处于低位区（<${ELASTICITY_LOW_POSITION_THRESHOLD}%）且近半年具备可重复大波段弹性，可结合大环境与盘口核对。${spikeNote}`,
+        is_bottom_testing: isBottomTesting
       };
     }
     if (positionRate >= 70) {
       return {
         strategy_tag: '高弹性高位兑现',
-        strategy_hint: '弹性仍在但当前位置偏高，已有货优先分批兑现，新货不追。'
+        strategy_hint: '弹性仍在但当前位置偏高，已有货优先分批兑现，新货不追。',
+        is_bottom_testing: false
       };
     }
     return {
       strategy_tag: '高弹性中位等待',
-      strategy_hint: '波段空间成立，但当前位置不够舒服，等回到低位区再考虑批量拿货。'
+      strategy_hint: '波段空间成立，但当前位置不够舒服，等回到近60天低位区再考虑。',
+      is_bottom_testing: false
     };
   }
 
   if (strengthScore >= 75 && elasticityScore < 40) {
     return {
       strategy_tag: '高强度平台差价',
-      strategy_hint: '价格结构稳定、风险相对低，只适合平台活动或渠道价差，利润和规模预期要压低。'
+      strategy_hint: '价格结构稳定、风险相对低，只适合平台活动或渠道价差，利润和规模预期要压低。',
+      is_bottom_testing: false
     };
   }
 
   if (elasticityScore >= 40) {
+    const isLowCandidate = positionRate < ELASTICITY_LOW_POSITION_THRESHOLD;
     return {
-      strategy_tag: positionRate < 40 ? '中弹性低位观察' : '中弹性继续观察',
-      strategy_hint: positionRate < 40
-        ? '位置开始接近低位，但弹性证据还不够强，先小样本观察。'
-        : '有一定波动空间，等待更低位置或更多完整波段样本。'
+      strategy_tag: isLowCandidate ? '中弹性低位观察' : '中弹性继续观察',
+      strategy_hint: isLowCandidate
+        ? `近60天已接近低位区，但弹性证据还不够强，先小样本观察。${spikeNote}`
+        : '有一定波动空间，等待更低位置或更多完整波段样本。',
+      is_bottom_testing: false
     };
   }
 
@@ -1094,7 +1236,8 @@ const buildStrategyAssessment = ({
     strategy_tag: strengthScore >= 75 ? '高强度低弹性' : '低优先级',
     strategy_hint: strengthScore >= 75
       ? '结构稳定但波段空间不足，除平台差价外不作为批量拿货重点。'
-      : '强度和弹性都不足，暂不进入重点观察。'
+      : '强度和弹性都不足，暂不进入重点观察。',
+    is_bottom_testing: false
   };
 };
 
@@ -1141,6 +1284,21 @@ router.get('/', async (req, res) => {
     const elasticityScoringStartDate = analysisEndDate
       ? subtractIsoDays(analysisEndDate, elasticityScoringWindowDays - 1)
       : '';
+    const recent30StartDate = analysisEndDate
+      ? subtractIsoDays(analysisEndDate, 29)
+      : '';
+    const positionWindowDays = periodValue === 'all'
+      ? ELASTICITY_POSITION_WINDOW_DAYS
+      : Math.max(1, Math.min(periodValue, ELASTICITY_POSITION_WINDOW_DAYS));
+    const positionWindowStartDate = analysisEndDate
+      ? subtractIsoDays(analysisEndDate, positionWindowDays - 1)
+      : '';
+    const hasPreciousMetalTargets = Object.values(groupedRecords).some(
+      group => group[0]?.category_name === '贵金属'
+    );
+    const preciousMetalSignals = hasPreciousMetalTargets
+      ? await loadPreciousMetalLatestSignals(db)
+      : { gold: null, silver: null };
 
     // 计算分析数据
     const results: any[] = [];
@@ -1292,6 +1450,22 @@ router.get('/', async (req, res) => {
       const changes = calculatePriceChanges(prices);
       const elasticityWindowPrices = elasticityWindowRecords.map((record: any) => record.price);
       const elasticityWindowDates = elasticityWindowRecords.map((record: any) => record.date);
+      const positionWindowRecords = positionWindowStartDate
+        ? records.filter((record: any) => record.date >= positionWindowStartDate && record.date <= analysisEndDate)
+        : records;
+      const positionWindowPrices = positionWindowRecords.length >= 2
+        ? positionWindowRecords.map((record: any) => record.price)
+        : prices;
+      const latestRecordDate = dates[dates.length - 1] || '';
+      const daysSinceLatest = diffIsoDays(latestRecordDate, analysisEndDate);
+      const isStale = daysSinceLatest > ELASTICITY_STALE_DAYS_THRESHOLD;
+      const matchedPreciousMetalSignal = target.category_name === '贵金属'
+        ? (String(target.object_name || '').includes('黄金')
+          ? preciousMetalSignals.gold
+          : String(target.object_name || '').includes('白银')
+            ? preciousMetalSignals.silver
+            : null)
+        : null;
 
       // 计算各种指标
       const currentPrice = prices[prices.length - 1];
@@ -1307,15 +1481,15 @@ router.get('/', async (req, res) => {
       const rangeChangeAmount = currentPrice - startPrice;
       const rangeChangeRate = startPrice > 0 ? (rangeChangeAmount / startPrice) * 100 : 0;
       
-      // 弹性指标
+      // 弹性指标（统一按近 30 天原口径计算，泡泡玛特暂不做特殊长周期/平滑覆盖）
       const elasticity = calculateElasticity(elasticityWindowPrices);
       const swingMetrics = calculateSwingMetrics(elasticityWindowPrices, target.category_name);
       const elasticityPriceDifferences = calculatePriceDifferences(elasticityWindowPrices, elasticityWindowDates);
       const strengthStructureMetrics = calculateStrengthStructureMetrics(prices);
       const hardness = calculateHardness(prices);
       
-      // 位置率
-      const positionRate = calculatePositionRate(prices);
+      // 位置率（默认按近60天滚动区间计算，避免陈年尖峰拉偏）
+      const positionRate = calculatePositionRate(positionWindowPrices);
       
       // 高位保持率
       const highHoldRate = calculateHighHoldRate(prices);
@@ -1339,8 +1513,17 @@ router.get('/', async (req, res) => {
         Number(min_sideways_count)
       );
       
-      // 高点低点趋势
-      const highLowTrends = calculateHighLowTrends(prices);
+      // 高点低点趋势与防飞刀（按近30天窗口判定）+ 长周期月度阶梯阴跌拦截
+      const recent30Prices = recent30StartDate
+        ? records.filter((record: any) => record.date >= recent30StartDate && record.date <= analysisEndDate).map((r: any) => r.price)
+        : [];
+      const recentTrendPrices = recent30Prices.length >= 4
+        ? recent30Prices
+        : positionWindowPrices;
+      const highLowTrends = calculateHighLowTrends(recentTrendPrices);
+      const isFallingKnife = detectFallingKnife(recentTrendPrices);
+      const recentSpikePullback = detectRecentSpikePullback(recentTrendPrices);
+      const longTermDowntrend = { isDowntrend: false, monthlyMedians: [] };
 
       const dualScores = calculateDualScores({
         categoryName: target.category_name,
@@ -1362,6 +1545,9 @@ router.get('/', async (req, res) => {
         lowTrend: highLowTrends.low_trend,
         highTrend: highLowTrends.high_trend
       });
+      const aboveHistoricalLowRate = lowestPrice > 0
+        ? ((currentPrice - lowestPrice) / lowestPrice) * 100
+        : 0;
       const strategyAssessment = buildStrategyAssessment({
         recordCount: elasticityWindowRecords.length,
         strengthScore: dualScores.strength_score,
@@ -1371,14 +1557,21 @@ router.get('/', async (req, res) => {
         tradableSpaceHint: swingMetrics.tradable_space_hint,
         positionRate,
         lowTrend: highLowTrends.low_trend,
-        highTrend: highLowTrends.high_trend
+        highTrend: highLowTrends.high_trend,
+        isStale,
+        daysSinceLatest,
+        latestDate: latestRecordDate,
+        isFallingKnife,
+        isLongTermDowntrend: longTermDowntrend.isDowntrend,
+        recentSpikePullback,
+        preciousMetalSignal: matchedPreciousMetalSignal
       });
       
       // 价格位置分档
       let positionLevel = '中位';
       if (positionRate >= 70) {
         positionLevel = '高位';
-      } else if (positionRate < 40) {
+      } else if (positionRate < ELASTICITY_LOW_POSITION_THRESHOLD) {
         positionLevel = '低位';
       }
       
@@ -1452,6 +1645,15 @@ router.get('/', async (req, res) => {
         // 当前区间位置
         position_rate: parseFloat(positionRate.toFixed(2)),
         position_level: positionLevel,
+        position_window_days: positionWindowDays,
+        days_since_latest: daysSinceLatest,
+        is_stale: isStale,
+        is_falling_knife: isFallingKnife,
+        is_bottom_testing: strategyAssessment.is_bottom_testing,
+        is_long_term_downtrend: longTermDowntrend.isDowntrend,
+        above_historical_low_rate: parseFloat(aboveHistoricalLowRate.toFixed(2)),
+        recent_spike_pullback: recentSpikePullback,
+        precious_metal_signal: matchedPreciousMetalSignal,
         
         // 高位保持率
         high_hold_rate: parseFloat(highHoldRate.toFixed(2)),

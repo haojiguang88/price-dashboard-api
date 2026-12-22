@@ -1,7 +1,9 @@
 /** 品类卖出综合费率：仅卖出侧扣减，买入不加码。 */
 export const CATEGORY_SELL_FEE_RATE: Record<string, number> = {
   '泡泡玛特': 0.03,
-  'CS2饰品': 0.02
+  'CS2饰品': 0.02,
+  '纪念钞': 0.03,
+  '宝可梦': 0.03
 };
 
 export const getCategorySellFeeRate = (categoryName: string): number => (
