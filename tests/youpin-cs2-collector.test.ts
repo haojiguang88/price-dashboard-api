@@ -252,7 +252,7 @@ test("seeds CS2 category, circulating SKUs, Youpin mappings and daily task", asy
     );
     assert.ok(task);
     assert.equal(Number(task.enabled), 1);
-    assert.equal(task.schedule_time, "19:20");
+    assert.equal(task.schedule_time, "09:10");
     assert.equal(task.task_type, YOUPIN_CS2_TASK_KEY);
   } finally {
     await manager.close();

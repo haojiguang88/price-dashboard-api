@@ -16898,6 +16898,26 @@ ${marker}：大网红本人亲自上阵、加价卖货。币圈一批大佬反�
         [JSON.stringify(config), YOUPIN_CS2_TASK_KEY]
       );
     }
+  },
+  {
+    id: '20261223_001_youpin_cs2_offpeak_schedule',
+    name: 'Move Youpin CS2 daily collect to 09:10, off the evening peak',
+    run: async (db) => {
+      if (!(await migrationTableExists(db, 'task_center_tasks'))) return;
+      await dbRun(
+        db,
+        `UPDATE task_center_tasks
+         SET schedule_time = ?,
+             last_message = ?,
+             updated_at = CURRENT_TIMESTAMP
+         WHERE task_key = ?`,
+        [
+          '09:10',
+          '每天 09:10 按启用映射抓悠悠有品在售底价和求购。避开晚高峰；采到一条就写入一条。',
+          YOUPIN_CS2_TASK_KEY
+        ]
+      );
+    }
   }
 ];
 

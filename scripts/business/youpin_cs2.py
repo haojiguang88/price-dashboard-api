@@ -960,18 +960,46 @@ class YoupinClient:
         }
 
 
-def collect_records(client: YoupinClient, targets: list[dict[str, Any]], category: str, source_name: str, price_date: str, persist_meta: bool, db_path: str):
+def persist_collected_record(db_path: str, record: dict[str, Any]) -> str:
+    """Write one SKU before the next request. A timeout then keeps the rows already saved."""
+    _inserted, _updated, _skipped, results = upsert_price_records(db_path, [record], dry_run=False)
+    upsert_market_book(db_path, record, record.get("book") or {}, source_key=SOURCE_KEY)
+    external_key = str(record.get("mapping_external_key") or "").strip()
+    if external_key:
+        mark_source_mappings_seen(db_path, SOURCE_KEY, [external_key])
+        mark_source_mappings_matched(db_path, SOURCE_KEY, [external_key])
+    if results:
+        return str(results[0].get("action") or "skip")
+    return "skip"
+
+
+def collect_records(
+    client: YoupinClient,
+    targets: list[dict[str, Any]],
+    category: str,
+    source_name: str,
+    price_date: str,
+    persist_meta: bool,
+    db_path: str,
+    commit_each: bool = False,
+):
     records = []
     seen = []
     matched = []
     missing = {}
     source_errors = []
+    inserted = 0
+    updated = 0
+    skipped = 0
+    book_count = 0
     for target in targets:
         external_key = target["external_key"]
         try:
             quote = client.resolve_quote(target)
             if quote is None:
                 missing[external_key] = "悠悠搜索未唯一匹配到该流通款"
+                if commit_each:
+                    mark_source_mapping_errors(db_path, SOURCE_KEY, {external_key: missing[external_key]})
                 continue
             seen.append(external_key)
             if persist_meta and quote.get("template_id") and quote["template_id"] != target.get("template_id"):
@@ -987,27 +1015,45 @@ def collect_records(client: YoupinClient, targets: list[dict[str, Any]], categor
             display, price_kind, _chosen = youpin_display_price(book)
             if display is None:
                 missing[external_key] = "悠悠未返回在售或求购价"
+                if commit_each:
+                    mark_source_mapping_errors(db_path, SOURCE_KEY, {external_key: missing[external_key]})
                 continue
-            records.append(
-                {
-                    "category": category,
-                    "object": target["object"],
-                    "variant": target.get("variant") or "",
-                    "price": display,
-                    "price_kind": price_kind or "avg_deal",
-                    "price_date": price_date,
-                    "source": source_name,
-                    "mapping_external_key": external_key,
-                    "template_id": quote.get("template_id"),
-                    "book": book,
-                }
-            )
+            record = {
+                "category": category,
+                "object": target["object"],
+                "variant": target.get("variant") or "",
+                "price": display,
+                "price_kind": price_kind or "avg_deal",
+                "price_date": price_date,
+                "source": source_name,
+                "mapping_external_key": external_key,
+                "template_id": quote.get("template_id"),
+                "book": book,
+            }
+            if commit_each:
+                action = persist_collected_record(db_path, record)
+                record["action"] = action
+                book_count += 1
+                if action == "insert":
+                    inserted += 1
+                elif action == "update":
+                    updated += 1
+                else:
+                    skipped += 1
+            records.append(record)
             matched.append(external_key)
         except YoupinError as exc:
             message = str(exc)
             missing[external_key] = message
             source_errors.append({"external_key": external_key, "message": message})
-    return records, seen, matched, missing, source_errors
+            if commit_each:
+                mark_source_mapping_errors(db_path, SOURCE_KEY, {external_key: message})
+    return records, seen, matched, missing, source_errors, {
+        "inserted": inserted,
+        "updated": updated,
+        "skipped": skipped,
+        "book_count": book_count,
+    }
 
 
 def main() -> int:
@@ -1069,37 +1115,54 @@ def main() -> int:
 
     price_date = args.date.strip() or shanghai_today()
     client = YoupinClient(token=token, fixture=fixture, interval_sec=0 if fixture else args.interval)
+    commit_each = not args.dry_run
     try:
-        records, seen, matched, missing, source_errors = collect_records(
+        records, seen, matched, missing, source_errors, live_stats = collect_records(
             client,
             targets,
             args.category,
             args.source_name,
             price_date,
-            persist_meta=not args.dry_run and fixture is None,
+            persist_meta=commit_each and fixture is None,
             db_path=str(db_path),
+            commit_each=commit_each,
         )
     except Exception as exc:
-        if not args.dry_run:
-            mark_source_run_error(str(db_path), SOURCE_KEY, f"悠悠 CS2 价格更新失败：{exc}")
+        if commit_each:
+            written = 0
+            conn = sqlite3.connect(str(db_path))
+            try:
+                row = conn.execute(
+                    """
+                    SELECT COUNT(*) FROM price_records
+                    WHERE date = ? AND category = ? AND source = ?
+                    """,
+                    (price_date, args.category, args.source_name),
+                ).fetchone()
+                written = int(row[0] or 0) if row else 0
+            finally:
+                conn.close()
+            if written <= 0:
+                mark_source_run_error(str(db_path), SOURCE_KEY, f"悠悠 CS2 价格更新失败：{exc}")
         return emit({"success": False, "message": str(exc)}, 1)
 
-    if not args.dry_run:
+    if commit_each:
         mark_source_mappings_seen(str(db_path), SOURCE_KEY, seen)
 
     auth_error = collection_auth_failed(matched, targets, source_errors)
     if not records or auth_error:
-        if not args.dry_run:
+        if commit_each:
             mark_source_mapping_errors(str(db_path), SOURCE_KEY, missing)
-            if auth_error:
+            if auth_error and not records:
                 mark_source_run_error(str(db_path), SOURCE_KEY, auth_error)
         return emit(
             {
                 "success": False,
                 "message": auth_error or "悠悠未返回可匹配流通款的价格",
-                "inserted_count": 0,
-                "updated_count": 0,
-                "skipped_count": 0,
+                "inserted_count": live_stats["inserted"],
+                "updated_count": live_stats["updated"],
+                "skipped_count": live_stats["skipped"],
+                "book_count": live_stats["book_count"],
                 "source_count": len(targets),
                 "matched_count": len(matched),
                 "source_errors": source_errors,
@@ -1108,18 +1171,20 @@ def main() -> int:
             1,
         )
 
-    inserted, updated, skipped, results = upsert_price_records(str(db_path), records, args.dry_run)
-    book_count = 0
-    if not args.dry_run:
-        for record in records:
-            upsert_market_book(str(db_path), record, record.get("book") or {}, source_key=SOURCE_KEY)
-            book_count += 1
-        mark_source_mappings_matched(str(db_path), SOURCE_KEY, matched)
+    if commit_each:
+        inserted = live_stats["inserted"]
+        updated = live_stats["updated"]
+        skipped = live_stats["skipped"]
+        book_count = live_stats["book_count"]
+        results = records
         mark_source_mapping_errors(
             str(db_path),
             SOURCE_KEY,
             {key: message for key, message in missing.items() if key not in matched},
         )
+    else:
+        inserted, updated, skipped, results = upsert_price_records(str(db_path), records, True)
+        book_count = 0
 
     target_objects = {target["object"] for target in targets}
     unmapped_enabled_objects = sorted(enabled_objects - target_objects)
