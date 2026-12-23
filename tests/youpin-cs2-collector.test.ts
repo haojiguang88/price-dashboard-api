@@ -824,33 +824,68 @@ assert stats["unattempted"] == 0
 `);
 });
 
-test("悠悠 CS2 求购后续页限流时保留首页价格且不退避", () => {
+test("悠悠 CS2 App 看到普通求购时只请求一次求购接口", () => {
   runFakeNetwork(`
+calls = []
 def respond(url, body):
     if url == y.APP_DETAIL_URL:
         return detail(body)
-    if body["pageIndex"] > 1:
-        return LIMITED
-    return purchase([order("a", 90), order("b", 95, "0.15-0.18")], 40)
+    calls.append((url, body["pageIndex"]))
+    return purchase([order("b", 95, "0.15-0.18"), order("a", 90)])
 
-(records, _seen, matched, _missing, errors, _stats), minutes = collect(respond)
-assert len(matched) == 20 and not errors, errors
-assert all(item["price"] == 90 and item["price_kind"] == "bid" for item in records)
-assert minutes < 5, minutes
+(records, _seen, _matched, _missing, errors, _stats), _minutes = collect(respond, count=1)
+assert not errors and records[0]["price"] == 90 and records[0]["price_kind"] == "bid"
+assert calls == [(y.APP_PURCHASE_URL, 1)], calls
 `);
 });
 
-test("悠悠 CS2 首页没有普通求购且后续页限流时不误用在售价", () => {
+test("悠悠 CS2 App 缓存残缺或要求登录时改用 PC 求购", () => {
   runFakeNetwork(`
 def respond(url, body):
     if url == y.APP_DETAIL_URL:
         return detail(body)
-    if body["pageIndex"] > 1:
-        return LIMITED
-    return purchase([order("special", 95, "0.15-0.18")], 40)
+    if url == y.PC_PURCHASE_URL:
+        return purchase([order("special", 95, "0.15-0.18"), order("normal", 91)], 68)
+    if body["templateId"] == 1:
+        page = purchase([order("special", 95, "0.15-0.18")])
+        page["data"]["hasNext"] = True
+        return page
+    return {"code": 84101, "msg": "登录悠悠有品，解锁更多功能"}
 
-(records, _seen, matched, missing, errors, _stats), _minutes = collect(respond, count=1)
-assert not records and not matched
-assert "85100" in missing["sku-1"] and len(errors) == 1
+(records, _seen, matched, _missing, errors, _stats), minutes = collect(respond, count=2)
+assert matched == ["sku-1", "sku-2"] and not errors, errors
+assert all(item["price"] == 91 and item["price_kind"] == "bid" for item in records), records
+assert records[0]["book"]["bid_qty_total"] == 2
+assert minutes < 1, minutes
+`);
+});
+
+test("悠悠 CS2 求购没看全时不记价，看全了才用在售价", () => {
+  runFakeNetwork(`
+def respond(url, body):
+    if url == y.APP_DETAIL_URL:
+        return detail(body)
+    page = purchase([order("special", 95, "0.15-0.18")])
+    page["data"]["hasNext"] = url == y.APP_PURCHASE_URL
+    if url == y.PC_PURCHASE_URL:
+        page["data"]["total"] = 68 if body["templateId"] == 1 else 1
+    return page
+
+(records, _seen, matched, missing, errors, stats), _minutes = collect(respond, count=2)
+assert matched == ["sku-2"], matched
+assert records[0]["price"] == 100 and records[0]["price_kind"] == "flash_min"
+assert missing == {"sku-1": y.PURCHASE_INCOMPLETE_MESSAGE}, missing
+assert not errors and stats["incomplete"] == 1
+`);
+});
+
+test("悠悠 CS2 App 和 PC 求购都要求登录时报错，不用在售价", () => {
+  runFakeNetwork(`
+def respond(url, body):
+    return detail(body) if url == y.APP_DETAIL_URL else {"code": 84101, "msg": "登录悠悠有品，解锁更多功能"}
+
+(records, _seen, _matched, missing, errors, _stats), _minutes = collect(respond, count=1)
+assert not records and len(errors) == 1
+assert "登录" in missing["sku-1"], missing
 `);
 });

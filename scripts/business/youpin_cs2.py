@@ -43,6 +43,7 @@ APP_BASE = "https://api.youpin898.com"
 APP_SEARCH_URL = APP_BASE + "/api/homepage/search/new/list"
 APP_DETAIL_URL = APP_BASE + "/api/homepage/v2/detail/template/info/simple"
 APP_PURCHASE_URL = APP_BASE + "/api/youpin/bff/trade/purchase/order/getTemplatePurchaseOrderPageList"
+PC_PURCHASE_URL = "https://pc-api.youpin898.com/api/youpin/bff/trade/purchase/order/getTemplatePurchaseOrderListPC"
 # App 端设备头三件套（来自 P6 实机抓包；requestTag 每次随机合成即可通过网关）
 APP_DEVICE_ID = "aydJlduNuQ4DAGUE6yO24pMv"
 APP_UK = "5I6GVGQh7WehCuztY6104tKOg0ioWhcH4y0DGISzlZZb2FoHPsEHJGyd78VuWYH1I"
@@ -56,6 +57,7 @@ RATE_LIMIT_ABORT_MESSAGE = (
     "可能是设备头/版本号配置异常，或出口被限流。"
 )
 RATE_LIMIT_UNATTEMPTED_MESSAGE = "悠悠接口连续 3 个 SKU 返回 85100，本轮提前停止，该流通款未采。"
+PURCHASE_INCOMPLETE_MESSAGE = "悠悠求购首页没有普通求购，匿名又看不到后续页，本轮不记价，避免误用在售价。"
 DEFAULT_APP_VERSION = "5.52.3"
 MIN_APP_VERSION = (5, 50, 0)
 LOGIN_CODES = {84103, 84101, 401, 403, 2002, "84103", "84101", "401", "403", "2002"}
@@ -90,6 +92,10 @@ SOURCE_TARGETS = [
 
 class YoupinError(Exception):
     """只包含可以安全打印的错误。"""
+
+
+class PurchaseIncompleteError(YoupinError):
+    """没看到普通求购，但求购列表也没看全，不能断定没有求购。"""
 
 
 def as_number(value):
@@ -255,17 +261,11 @@ def post_json_once(url: str, body: dict[str, Any], timeout: int = 25) -> dict[st
     return data
 
 
-def post_json(
-    url: str,
-    body: dict[str, Any],
-    token: str = "",
-    timeout: int = 25,
-    max_retries: int = RATE_LIMIT_RETRIES,
-) -> dict[str, Any]:
+def post_json(url: str, body: dict[str, Any], token: str = "", timeout: int = 25) -> dict[str, Any]:
     """带 85100 退避重试的 App 接口调用（限流按路径计分，冷却约 1 分钟自愈）。"""
     data = post_json_once(url, body, timeout=timeout)
     retries = 0
-    while youpin_code(data) == RATE_LIMIT_CODE and retries < max_retries:
+    while youpin_code(data) == RATE_LIMIT_CODE and retries < RATE_LIMIT_RETRIES:
         retries += 1
         time.sleep(RATE_LIMIT_BACKOFF_SEC)
         data = post_json_once(url, body, timeout=timeout)
@@ -293,7 +293,7 @@ def ensure_youpin_ok(payload: dict[str, Any], stage: str) -> None:
     code = youpin_code(payload)
     message = youpin_message(payload)
     if is_youpin_login_code(code) or "登录" in message:
-        raise YoupinError("悠悠接口返回登录态异常（App 匿名接口正常不需要登录）。")
+        raise YoupinError("悠悠接口要求登录，匿名暂时取不到（多为缓存过期），请稍后重跑。")
     if code in (RATE_LIMIT_CODE, str(RATE_LIMIT_CODE)) or "版本过低" in message:
         raise YoupinError("悠悠接口限流（85100），退避重试后仍失败，请加大 --interval 或稍后重跑。")
     if code not in (0, "0", 200, "200", None):
@@ -891,115 +891,84 @@ class YoupinClient:
                 raise
             return None
 
-    def _fixture_purchase_payload(self, template_id: str, page_index: int) -> dict[str, Any] | None:
-        purchases = self.fixture.get("purchases") if self.fixture else None
+    def _fixture_purchase_payload(self, template_id: str) -> dict[str, Any] | None:
+        purchases = self.fixture.get("purchases")
         if not isinstance(purchases, dict):
             return None
-        entry = purchases.get(template_id) or purchases.get(str(template_id))
-        if entry is None:
-            return None
-        if isinstance(entry, list):
-            if page_index - 1 >= len(entry):
-                return {"Code": 0, "Data": {"purchaseOrderResponseList": []}}
-            payload = entry[page_index - 1]
-            return payload if isinstance(payload, dict) else None
-        if isinstance(entry, dict) and isinstance(entry.get("pages"), list):
-            pages = entry.get("pages") or []
-            if page_index - 1 >= len(pages):
-                return {"Code": 0, "Data": {"purchaseOrderResponseList": []}}
-            payload = pages[page_index - 1]
-            return payload if isinstance(payload, dict) else None
-        if page_index == 1 and isinstance(entry, dict):
-            return entry
-        if page_index > 1:
-            return {"Code": 0, "Data": {"purchaseOrderResponseList": []}}
-        return None
+        payload = purchases.get(str(template_id))
+        return payload if isinstance(payload, dict) else None
 
-    def _fetch_purchase_page(
-        self, template_id: str, page_index: int, max_retries: int = RATE_LIMIT_RETRIES
-    ) -> dict[str, Any] | None:
-        if self.fixture:
-            return self._fixture_purchase_payload(template_id, page_index)
-        template_value: Any = int(template_id) if str(template_id).isdigit() else template_id
-        body = {"templateId": template_value, "pageIndex": page_index, "pageSize": 20, "showMaxPriceFlag": False}
+    def _live_purchase_page(self, url: str, template_id: str, ask_price, expected_total) -> dict[str, Any]:
         self._pace()
-        return post_json(APP_PURCHASE_URL, body, self.token, max_retries=max_retries)
+        payload = post_json(
+            url,
+            {
+                "templateId": int(template_id) if str(template_id).isdigit() else template_id,
+                "pageIndex": 1,
+                "pageSize": 20,
+                "showMaxPriceFlag": False,
+            },
+            self.token,
+        )
+        ensure_youpin_ok(payload, "悠悠求购")
+        rows = iter_rows(payload)
+        data = payload_data_dict(payload)
+        total = as_int(data.get("total"))
+        if total is None:
+            total = expected_total
+        parsed = parse_purchase_book(payload, ask_price=ask_price)
+        # App 的 hasNext 可信；PC 端恒为 false，只能看总数。
+        no_next_page = url == APP_PURCHASE_URL and data.get("hasNext") is False
+        complete = no_next_page or (total is not None and len(rows) >= total)
+        return {
+            "orders": parsed["orders"],
+            "has_normal": any(is_unrestricted_purchase_order(row) for row in rows),
+            "complete": complete,
+            "filtered": parsed["filtered"],
+        }
 
-    def purchase_book(self, template_id: str, ask_price=None) -> dict[str, Any] | None:
+    def _live_purchase_book(self, template_id: str, ask_price, expected_total) -> dict[str, Any]:
+        """匿名只能看到一页求购，翻页参数无效。
+
+        App 端返回的是别人请求留下的缓存，条数不定（可能只有 1 条专收），缓存过期还会要求登录；
+        PC 端固定返回首页和总数，但不带“专用余额求购”标记，求购顶可能略高，所以只在 App 看不到
+        普通求购时补查。两边都没看全就报 PurchaseIncompleteError，不能当成没有求购去用在售价。
+        """
+        page = None
+        try:
+            page = self._live_purchase_page(APP_PURCHASE_URL, template_id, ask_price, expected_total)
+        except YoupinError as exc:
+            if not is_youpin_login_error(exc):
+                raise
+        if page is None or not (page["has_normal"] or page["complete"]):
+            page = self._live_purchase_page(PC_PURCHASE_URL, template_id, ask_price, expected_total)
+        if not (page["has_normal"] or page["complete"]):
+            raise PurchaseIncompleteError(PURCHASE_INCOMPLETE_MESSAGE)
+        orders = page["orders"]
+        return {
+            "orders": orders[:8],
+            "top_price": orders[0]["price"] if orders else None,
+            "total_qty": sum(row["qty"] for row in orders) if orders else None,
+            "filtered": page["filtered"],
+        }
+
+    def purchase_book(self, template_id: str, ask_price=None, expected_total=None) -> dict[str, Any] | None:
         if not template_id:
             return None
-        if self.fixture and isinstance(self.fixture.get("purchases"), dict):
-            purchases = self.fixture.get("purchases") or {}
-            if template_id not in purchases and str(template_id) not in purchases:
-                return None
-        merged: list[dict[str, Any]] = []
-        seen_ids: set[str] = set()
-        last_first_no = None
-        filtered_any = False
-        raw_any = False
-        used_extra_page = False
-        page1_api_total = None
-        for page_index in range(1, 5):
-            # 已有普通求购时，后续页只是补深度：失败就收下已有页，也不为它退避等待。
-            # 还没有普通求购时必须报错，否则会把“没翻到”误当成“没有求购”，改用在售价。
-            has_bid = bool(merged)
-            try:
-                payload = self._fetch_purchase_page(
-                    template_id, page_index, max_retries=0 if has_bid else RATE_LIMIT_RETRIES
-                )
-                if payload is None:
-                    break
-                ensure_youpin_ok(payload, "悠悠求购")
-            except YoupinError as exc:
-                if page_index > 1 and (has_bid or is_youpin_login_error(exc)):
-                    break
-                raise
-            rows = iter_rows(payload)
-            if not rows:
-                break
-            first_no = str(rows[0].get("purchaseNo") or rows[0].get("Id") or rows[0].get("id") or "").strip()
-            if last_first_no and first_no and first_no == last_first_no:
-                break
-            if first_no:
-                last_first_no = first_no
-            if page_index > 1:
-                used_extra_page = True
-            parsed = parse_purchase_book(payload, ask_price=ask_price)
-            if page_index == 1:
-                page1_api_total = parsed.get("api_total")
-            if parsed.get("raw_valid_count"):
-                raw_any = True
-            if parsed.get("filtered"):
-                filtered_any = True
-            for order in parsed.get("orders") or []:
-                marker = str(order.get("external_id") or f"{order.get('price')}:{order.get('qty')}")
-                if marker in seen_ids:
-                    continue
-                seen_ids.add(marker)
-                merged.append(order)
-            if page_index == 1 and not raw_any:
-                break
-            if len(merged) >= 5:
-                break
-        if not merged and not raw_any and not self.fixture:
+        if not self.fixture:
+            return self._live_purchase_book(template_id, ask_price, expected_total)
+        payload = self._fixture_purchase_payload(template_id)
+        if payload is None:
             return None
-        if not merged and not raw_any:
+        ensure_youpin_ok(payload, "悠悠求购")
+        parsed = parse_purchase_book(payload, ask_price=ask_price)
+        if not parsed["raw_valid_count"]:
             return None
-        if not raw_any and not merged:
-            return None
-        merged.sort(key=lambda row: (-row["price"], -row["qty"]))
-        listed = sum(row["qty"] for row in merged) if merged else None
-        if filtered_any:
-            total_qty = listed
-        elif not used_extra_page and page1_api_total is not None:
-            total_qty = page1_api_total
-        else:
-            total_qty = listed
         return {
-            "orders": merged[:8],
-            "top_price": merged[0]["price"] if merged else None,
-            "total_qty": total_qty,
-            "filtered": filtered_any,
+            "orders": parsed["orders"][:8],
+            "top_price": parsed["top_price"],
+            "total_qty": parsed["total_qty"],
+            "filtered": parsed["filtered"],
         }
 
 
@@ -1068,6 +1037,7 @@ def collect_records(
     consecutive_rate_limits = 0
     unattempted_count = 0
     kept_bid_count = 0
+    incomplete_count = 0
     for index, target in enumerate(targets):
         external_key = target["external_key"]
         try:
@@ -1081,13 +1051,9 @@ def collect_records(
             seen.append(external_key)
             if persist_meta and quote.get("template_id") and quote["template_id"] != target.get("template_id"):
                 merge_mapping_meta(db_path, external_key, {"template_id": quote["template_id"]})
-            try:
-                purchase = client.purchase_book(quote.get("template_id") or "", ask_price=quote.get("price"))
-            except YoupinError as exc:
-                if is_youpin_login_error(exc):
-                    purchase = {"orders": [], "top_price": None, "total_qty": None, "filtered": True}
-                else:
-                    raise
+            purchase = client.purchase_book(
+                quote.get("template_id") or "", ask_price=quote.get("price"), expected_total=quote.get("on_purchase")
+            )
             book = book_from_quote(quote, purchase)
             display, price_kind, _chosen = youpin_display_price(book)
             if display is None:
@@ -1124,6 +1090,13 @@ def collect_records(
             records.append(record)
             matched.append(external_key)
             consecutive_rate_limits = 0
+        except PurchaseIncompleteError as exc:
+            # 接口正常，只是看不全：记为缺价，不算来源故障。
+            missing[external_key] = str(exc)
+            incomplete_count += 1
+            consecutive_rate_limits = 0
+            if commit_each:
+                mark_source_mapping_errors(db_path, SOURCE_KEY, {external_key: missing[external_key]})
         except YoupinError as exc:
             message = str(exc)
             missing[external_key] = message
@@ -1149,6 +1122,7 @@ def collect_records(
         "book_count": book_count,
         "unattempted": unattempted_count,
         "kept_bid": kept_bid_count,
+        "incomplete": incomplete_count,
     }
 
 
@@ -1249,6 +1223,9 @@ def main() -> int:
     stop_note = f"；连续限流提前停止，未采 {unattempted_count} 个" if unattempted_count else ""
     kept_bid_count = live_stats["kept_bid"]
     keep_note = f"；保留当天求购价 {kept_bid_count} 个" if kept_bid_count else ""
+    incomplete_count = live_stats["incomplete"]
+    if incomplete_count:
+        keep_note += f"；求购未看全未记价 {incomplete_count} 个"
     auth_error = collection_auth_failed(matched, targets, source_errors)
     if auth_error:
         auth_error += stop_note
@@ -1300,6 +1277,7 @@ def main() -> int:
             ),
             "unattempted_count": unattempted_count,
             "kept_bid_count": kept_bid_count,
+            "incomplete_count": incomplete_count,
             "inserted_count": inserted,
             "updated_count": updated,
             "skipped_count": skipped,
