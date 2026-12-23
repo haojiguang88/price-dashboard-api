@@ -9,6 +9,7 @@ import {
   assessPopmartSwing,
   dropBeforeKindSplice,
   findBestWave,
+  loadPopmartAssessments,
   savePopmartSupplyState,
   type PopmartBook,
   type PopmartPricePoint,
@@ -96,6 +97,17 @@ test("成交均价和闪购价断层过大时，只用换口径之后的数据",
   assert.equal(result.strategy_tag, "样本待积累");
 });
 
+test("真实急跌那天恰好是手工价或夹了一条成交价，不能当成换口径", () => {
+  const points = weekly(LOW_AFTER_WAVE);
+  const drop = points.findIndex(point => point.price === 1200);
+  points[drop].price_kind = "manual";
+  points[drop + 2].price_kind = "avg_deal";
+  points[drop + 2].price = 990;
+  const result = assessPopmartSwing({ points, book, supply: supply("scarce_in_demand"), asOfDate: AS_OF });
+  assert.equal(result.week_count, 14);
+  assert.equal(result.strategy_tag, "高弹性低位候选");
+});
+
 test("首发炒高的价格不算浪，也不当位置参照", () => {
   const points = weekly([330, 340, 380, 395, 340, 230, ...Array(12).fill(180), 172, 178]);
   const input = { points, book, supply: supply("scarce_in_demand"), asOfDate: AS_OF };
@@ -131,6 +143,22 @@ test("迁移写入供给标注，重新标注不动画像正文", async () => {
     const after = await read("哭娃", "咕噜咕噜");
     assert.equal(after.state.status, "sold_out");
     assert.equal(after.mode, before.mode);
+    // 当天只有求购、还没采到闪购时，用前一天完整的盘口
+    for (const point of weekly(LOW_AFTER_WAVE)) {
+      await db.run(
+        "INSERT INTO price_records (date, category, object_name, variant, price, price_kind) VALUES (?, '泡泡玛特', 'Zsiga', '姜饼人', ?, 'flash_min')",
+        [point.date, point.price]
+      );
+    }
+    for (const [date, flash, bid] of [["2026-12-19", 1130, 1121], ["2026-12-20", null, 1125]]) {
+      await db.run(
+        `INSERT INTO market_book_snapshots (category, object_name, variant, date, source_key, flash_min_price, bid_price, bid_qty, captured_at)
+         VALUES ('泡泡玛特', 'Zsiga', '姜饼人', ?, 'qiandao_popmart', ?, ?, 12, ?)`,
+        [date, flash, bid, `${date}T19:00:00+08:00`]
+      );
+    }
+    const assessed = (await loadPopmartAssessments(db, AS_OF)).get("Zsiga|姜饼人");
+    assert.equal(assessed?.bid_price, 1121);
     // 原样再确认：只更新日期，备注保留
     await savePopmartSupplyState(db, {
       object_name: "哭娃", variant_name: "咕噜咕噜", status: "sold_out", confirmed_at: "2027-02-05"

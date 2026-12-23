@@ -24,6 +24,7 @@ const MIN_BID_QTY = 10;
 const MAX_BOOK_AGE_DAYS = 7;
 const SUPPLY_CONFIRM_VALID_DAYS = 30;
 const KIND_SPLICE_JUMP_RATE = 15;
+const KIND_SPLICE_MIN_POINTS = 3;
 const STALE_DAYS = 7;
 
 export const POPMART_SUPPLY_STATUSES = [
@@ -102,13 +103,38 @@ const weekStart = (date: string) => {
 
 const isFlash = (point: PopmartPricePoint) => point.price_kind === 'flash_min';
 
-/** 成交均价和闪购底价接在一起时若断层过大，只保留断层之后的数据。 */
+/** 手工补的价没有自己的口径，跟着前一条走；开头就是手工价时跟后一条。 */
+export const inheritManualKind = (points: PopmartPricePoint[]) => {
+  let kind = points.find(point => point.price_kind !== 'manual')?.price_kind ?? null;
+  return points.map(point => {
+    if (point.price_kind !== 'manual') {
+      kind = point.price_kind;
+      return point;
+    }
+    return { ...point, price_kind: kind };
+  });
+};
+
+/**
+ * 成交均价和闪购底价接在一起时若断层过大，只保留断层之后的数据。
+ * 新口径至少连续 3 条才算真的换了；夹在中间的一两条不算，避免把真实急跌误当断层。
+ */
 export const dropBeforeKindSplice = (points: PopmartPricePoint[]) => {
+  const runs: Array<{ start: number; end: number }> = [];
+  points.forEach((point, i) => {
+    const last = runs[runs.length - 1];
+    if (last && isFlash(points[last.start]) === isFlash(point)) last.end = i + 1;
+    else runs.push({ start: i, end: i + 1 });
+  });
+  const steady = runs.filter(run => run.end - run.start >= KIND_SPLICE_MIN_POINTS);
   let start = 0;
-  for (let i = 1; i < points.length; i++) {
-    if (isFlash(points[i]) === isFlash(points[i - 1])) continue;
-    const jump = Math.abs(points[i].price / points[i - 1].price - 1) * 100;
-    if (jump >= KIND_SPLICE_JUMP_RATE) start = i;
+  for (let i = 1; i < steady.length; i++) {
+    const before = steady[i - 1];
+    const after = steady[i];
+    if (isFlash(points[before.start]) === isFlash(points[after.start])) continue;
+    const beforePrice = median(points.slice(before.end - KIND_SPLICE_MIN_POINTS, before.end).map(point => point.price));
+    const afterPrice = median(points.slice(after.start, after.start + KIND_SPLICE_MIN_POINTS).map(point => point.price));
+    if (Math.abs(afterPrice / beforePrice - 1) * 100 >= KIND_SPLICE_JUMP_RATE) start = after.start;
   }
   return points.slice(start);
 };
@@ -180,12 +206,12 @@ export const assessPopmartSwing = ({
   /** 人工标注的起算日：首发货少炒上去的高价不可重复，不能当浪，也不能当位置参照。 */
   priceBaseFrom?: string | null;
 }): PopmartSwingAssessment => {
-  const windowPoints = points
+  const windowPoints = inheritManualKind(points
     .filter(point => point.price > 0
       && (!priceBaseFrom || point.date >= priceBaseFrom)
       && diffDays(point.date, asOfDate) < POPMART_SWING_WINDOW_DAYS
       && diffDays(point.date, asOfDate) >= 0)
-    .sort((a, b) => a.date.localeCompare(b.date));
+    .sort((a, b) => a.date.localeCompare(b.date)));
   const usable = dropBeforeKindSplice(windowPoints);
   const spliced = usable.length < windowPoints.length;
   const weeks = toWeeklyMedians(usable);
@@ -295,7 +321,9 @@ export const assessPopmartSwing = ({
       };
     }
     if (!exitPassed) {
-      return { tag: '低位接不住', hint: `低位企稳，但求购太薄或差价太大，怕出不掉。${exitText}` };
+      return { tag: '低位接不住', hint: exitGapRate === null
+        ? '低位企稳，但没有近期求购价，先看一眼有没有人收。'
+        : `低位企稳，但求购太薄或差价太大，怕出不掉。${exitText}` };
     }
     return {
       tag: '高弹性低位候选',
@@ -370,10 +398,11 @@ export const loadPopmartAssessments = async (
     });
   });
 
+  // 线上傍晚先同步求购、深夜才采闪购，只取两个价都有的最近一天。
   const bookRows = await db.all(
     `SELECT object_name, variant AS variant_name, date, flash_min_price, flash_selling_qty, bid_price, bid_qty
        FROM market_book_snapshots
-      WHERE category = ? AND date <= ? AND bid_price IS NOT NULL
+      WHERE category = ? AND date <= ? AND bid_price IS NOT NULL AND flash_min_price IS NOT NULL
       ORDER BY date ASC, captured_at ASC, id ASC`,
     [POPMART_CATEGORY_NAME, asOfDate]
   );
