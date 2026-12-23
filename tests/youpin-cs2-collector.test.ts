@@ -630,3 +630,79 @@ print(json.dumps({"ok": True}))
   }
   assert.match(output, /"ok": true/);
 });
+
+test("悠悠 CS2 旧低版本环境变量被忽略并回退默认 App 头", () => {
+  const result = spawnSync(
+    PYTHON_BIN,
+    [
+      "-c",
+      `
+import json, os, sys
+from pathlib import Path
+sys.path.insert(0, str(Path("scripts/business").resolve()))
+os.environ["YOUPIN_APP_VERSION"] = "5.26.0"
+os.environ["YOUPIN_DEVICE_ID"] = "legacy-web-device"
+os.environ["YOUPIN_UK"] = "legacy-web-uk"
+os.environ["YOUPIN_DEVICE_UK"] = "legacy-web-device-uk"
+from youpin_cs2 import APP_DEVICE_ID, APP_DEVICE_UK, APP_UK, resolve_app_version, youpin_headers
+assert resolve_app_version() == "5.52.3"
+headers = youpin_headers()
+assert headers["App-Version"] == "5.52.3"
+assert headers["DeviceId"] == APP_DEVICE_ID
+assert headers["uk"] == APP_UK
+assert headers["deviceUk"] == APP_DEVICE_UK
+assert "5.26.0" not in headers["User-Agent"]
+print(json.dumps({"ok": True}))
+`
+    ],
+    { encoding: "utf8", cwd: process.cwd() }
+  );
+  const output = `${result.stdout || ""}\n${result.stderr || ""}`.trim();
+  if (result.status !== 0) {
+    throw new Error(output || `python exited ${result.status}`);
+  }
+  assert.match(output, /"ok": true/);
+});
+
+test("悠悠 CS2 连续 3 次 85100 且零命中时快速熔断", () => {
+  const result = spawnSync(
+    PYTHON_BIN,
+    [
+      "-c",
+      `
+import json, sys
+from pathlib import Path
+sys.path.insert(0, str(Path("scripts/business").resolve()))
+from youpin_cs2 import RATE_LIMIT_ABORT_MESSAGE, YoupinClient, YoupinError, collect_records
+
+class AlwaysRateLimited(YoupinClient):
+    def __init__(self):
+        super().__init__(fixture={"templates": {"Code": 0, "Data": []}}, interval_sec=0)
+        self.calls = 0
+    def resolve_quote(self, target):
+        self.calls += 1
+        raise YoupinError("悠悠接口限流（85100），退避重试后仍失败，请加大 --interval 或稍后重跑。")
+
+client = AlwaysRateLimited()
+targets = [
+    {"external_key": f"sku-{index}", "object": f"SKU {index}", "variant": "", "market_hash_name": f"SKU {index}", "template_id": str(index)}
+    for index in range(1, 6)
+]
+try:
+    collect_records(client, targets, "CS2饰品", "悠悠有品", "2026-12-23", False, "/tmp/youpin-circuit-unused.db", False)
+except YoupinError as exc:
+    assert str(exc) == RATE_LIMIT_ABORT_MESSAGE
+else:
+    raise AssertionError("expected circuit breaker")
+assert client.calls == 3
+print(json.dumps({"ok": True, "calls": client.calls}))
+`
+    ],
+    { encoding: "utf8", cwd: process.cwd() }
+  );
+  const output = `${result.stdout || ""}\n${result.stderr || ""}`.trim();
+  if (result.status !== 0) {
+    throw new Error(output || `python exited ${result.status}`);
+  }
+  assert.match(output, /"ok": true/);
+});

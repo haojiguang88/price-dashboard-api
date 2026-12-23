@@ -49,6 +49,13 @@ APP_DEVICE_UK = "5I6GJmfeiwmBa8o14ae2jWZSDgl9Qc8jmGgY4nkmGaabhnUktjKMIgHIJvFNvtl
 RATE_LIMIT_CODE = 85100
 RATE_LIMIT_BACKOFF_SEC = 75
 RATE_LIMIT_RETRIES = 2
+RATE_LIMIT_ABORT_AFTER = 3
+RATE_LIMIT_ABORT_MESSAGE = (
+    "悠悠接口连续 3 个 SKU 返回 85100 且尚未命中任何流通款，已快速熔断。"
+    "可能是设备头/版本号配置异常，或出口被限流。"
+)
+DEFAULT_APP_VERSION = "5.52.3"
+MIN_APP_VERSION = (5, 50, 0)
 LOGIN_CODES = {84103, 84101, 401, 403, 2002, "84103", "84101", "401", "403", "2002"}
 DEFAULT_DB_PATH = (
     os.environ.get("BUSINESS_DB_PATH")
@@ -141,11 +148,34 @@ def collection_auth_failed(matched: list[str], targets: list[dict[str, Any]], so
     return None
 
 
+def parse_app_version(raw: str) -> tuple[int, int, int] | None:
+    parts = str(raw or "").strip().split(".")
+    if not parts or any(not part.isdigit() for part in parts[:3]):
+        return None
+    numbers = [int(part) for part in parts[:3]]
+    while len(numbers) < 3:
+        numbers.append(0)
+    return numbers[0], numbers[1], numbers[2]
+
+
+def resolve_app_version() -> str:
+    raw = str(os.environ.get("YOUPIN_APP_VERSION") or "").strip()
+    parsed = parse_app_version(raw) if raw else None
+    if parsed is None or parsed < MIN_APP_VERSION:
+        return DEFAULT_APP_VERSION
+    return raw
+
+
+def resolve_app_device_header(env_name: str, fallback: str) -> str:
+    value = str(os.environ.get(env_name) or "").strip()
+    return value or fallback
+
+
 def youpin_headers(token: str = "") -> dict[str, str]:
-    version = str(os.environ.get("YOUPIN_APP_VERSION") or "5.52.3").strip() or "5.52.3"
-    device_id = str(os.environ.get("YOUPIN_DEVICE_ID") or APP_DEVICE_ID).strip()
-    uk = str(os.environ.get("YOUPIN_UK") or APP_UK).strip()
-    device_uk = str(os.environ.get("YOUPIN_DEVICE_UK") or APP_DEVICE_UK).strip()
+    version = resolve_app_version()
+    device_id = resolve_app_device_header("YOUPIN_APP_DEVICE_ID", APP_DEVICE_ID)
+    uk = resolve_app_device_header("YOUPIN_APP_UK", APP_UK)
+    device_uk = resolve_app_device_header("YOUPIN_APP_DEVICE_UK", APP_DEVICE_UK)
     tag = uuid.uuid4().hex.upper()
     return {
         "Content-Type": "application/json; charset=utf-8",
@@ -807,7 +837,7 @@ class YoupinClient:
                 return None
         else:
             self._pace()
-            version = str(os.environ.get("YOUPIN_APP_VERSION") or "5.52.3").strip() or "5.52.3"
+            version = resolve_app_version()
             body = {
                 "appVersion": version,
                 "gameId": int(GAME_ID),
@@ -992,12 +1022,14 @@ def collect_records(
     updated = 0
     skipped = 0
     book_count = 0
+    consecutive_rate_limits = 0
     for target in targets:
         external_key = target["external_key"]
         try:
             quote = client.resolve_quote(target)
             if quote is None:
                 missing[external_key] = "悠悠搜索未唯一匹配到该流通款"
+                consecutive_rate_limits = 0
                 if commit_each:
                     mark_source_mapping_errors(db_path, SOURCE_KEY, {external_key: missing[external_key]})
                 continue
@@ -1015,6 +1047,7 @@ def collect_records(
             display, price_kind, _chosen = youpin_display_price(book)
             if display is None:
                 missing[external_key] = "悠悠未返回在售或求购价"
+                consecutive_rate_limits = 0
                 if commit_each:
                     mark_source_mapping_errors(db_path, SOURCE_KEY, {external_key: missing[external_key]})
                 continue
@@ -1042,12 +1075,19 @@ def collect_records(
                     skipped += 1
             records.append(record)
             matched.append(external_key)
+            consecutive_rate_limits = 0
         except YoupinError as exc:
             message = str(exc)
             missing[external_key] = message
             source_errors.append({"external_key": external_key, "message": message})
             if commit_each:
                 mark_source_mapping_errors(db_path, SOURCE_KEY, {external_key: message})
+            if "85100" in message:
+                consecutive_rate_limits += 1
+                if not matched and consecutive_rate_limits >= RATE_LIMIT_ABORT_AFTER:
+                    raise YoupinError(RATE_LIMIT_ABORT_MESSAGE) from exc
+            else:
+                consecutive_rate_limits = 0
     return records, seen, matched, missing, source_errors, {
         "inserted": inserted,
         "updated": updated,
