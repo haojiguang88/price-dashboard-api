@@ -16918,6 +16918,253 @@ ${marker}：大网红本人亲自上阵、加价卖货。币圈一批大佬反�
         ]
       );
     }
+  },
+  {
+    id: '20261223_002_popmart_supply_states',
+    name: 'Seed Pop Mart supply states and retire the pilot 5000 support claim',
+    run: async (db) => {
+      if (!(await migrationTableExists(db, 'category_profiles'))) return;
+      const categoryName = '泡泡玛特';
+      const category = await dbGet(db, 'SELECT id FROM categories WHERE name = ?', [categoryName]);
+      if (!category) return;
+
+      const confirmedAt = '2026-12-23';
+      const seeds: Array<[string, string, string, string]> = [
+        ['哭娃', '咕噜咕噜', 'always_available', '线上随便买，有真实需求。和恋夏一族同一端。停补后再重新看。'],
+        ['哭娃', '恋夏一族', 'always_available', '线上随便买，有真实需求。和咕噜咕噜同一端。停补后再重新看。'],
+        ['Zsiga', '向往之处', 'scarce_in_demand', '工艺复杂、有需求，官方补货不频繁，有时有人拉盘。'],
+        ['Zsiga', '姜饼人', 'scarce_in_demand', '和向往之处同系列：工艺复杂、有需求，官方补货不频繁，有时有人拉盘。'],
+        ['Zsiga', '危险的朋友', 'sold_out', '线上暂时没货，不等于停补。刚发，先看首发热度过后还剩多少溢价。'],
+        ...['忙碌的脑袋', '保留的期待', '很困的枕头', '雨后的天空', '放大的可爱'].map((name): [string, string, string, string] => [
+          'Zsiga', name, 'sold_out', 'MINI 整端线上暂时没货，不等于停补。一端里雷款便宜、热款贵属正常，按单款承接看。'
+        ]),
+        ['MOKOKO系列', '', 'separate_play', 'MOKOKO 被官方补货玩废，是另一种玩法，不套通用波段规则。'],
+        ['福袋专属', '', 'separate_play', '价格靠千岛福袋，不套通用波段规则；先看福袋还有没有人玩、车主还在不在。']
+      ];
+
+      for (const [objectName, variantName, status, note] of seeds) {
+        const existing = await dbGet(
+          db,
+          `SELECT id, extra_json FROM category_profiles
+            WHERE category_name = ? AND COALESCE(object_name, '') = ? AND COALESCE(variant_name, '') = ?
+              AND COALESCE(is_deleted, 0) = 0
+            ORDER BY id LIMIT 1`,
+          [categoryName, objectName, variantName]
+        );
+        let extra: Record<string, unknown> = {};
+        try {
+          const parsed = JSON.parse(existing?.extra_json || '{}');
+          if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) extra = parsed;
+        } catch {
+          extra = {};
+        }
+        // 已经人工标过的不覆盖
+        if (extra.supply_state) continue;
+        extra.supply_state = { status, confirmed_at: confirmedAt, note };
+        if (existing) {
+          await dbRun(
+            db,
+            'UPDATE category_profiles SET extra_json = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?',
+            [JSON.stringify(extra), existing.id]
+          );
+        } else {
+          await dbRun(
+            db,
+            `INSERT INTO category_profiles
+              (category_id, category_name, object_name, variant_name, extra_json, status, note, is_deleted)
+             VALUES (?, ?, ?, ?, ?, 'active', ?, 0)`,
+            [category.id, categoryName, objectName, variantName, JSON.stringify(extra), '2026-12-23 用户标注供给状态']
+          );
+        }
+      }
+
+      // 飞行员的 5000 支撑只在福袋正常时成立，2026-06-02 税务动真格后失效。
+      await dbRun(
+        db,
+        `UPDATE category_profiles
+            SET price_pattern = REPLACE(price_pattern, ?, ?), updated_at = CURRENT_TIMESTAMP
+          WHERE category_name = ? AND COALESCE(object_name, '') = '' AND COALESCE(is_deleted, 0) = 0`,
+        [
+          '只要福袋还能玩，飞行员通常很难真正砸穿5000；即使短暂掉到5000以下，也容易被快速反拉。只有当福袋彻底没人玩、车主撤退、玩法结构坏掉时，飞行员的5000支撑才需要重新评估。',
+          '福袋还能玩的时候飞行员很硬，很难真正砸穿5000。这条支撑已失效：2026-03-09 千岛税务第一次恐慌，2026-06-02 动真格后大批人不玩了，之后长期在5000以下，5000不能再当支撑或抄底锚。',
+          categoryName
+        ]
+      );
+      await dbRun(
+        db,
+        `UPDATE category_profiles
+            SET decision_notes = decision_notes || ?, updated_at = CURRENT_TIMESTAMP
+          WHERE category_name = ? AND COALESCE(object_name, '') = '' AND COALESCE(is_deleted, 0) = 0
+            AND decision_notes LIKE '%飞行员跌破5000后能否快速反上去%'`,
+        [
+          '\n\n2026-12-23 更新：飞行员已持续跌破5000且没反上去，按福袋模型失效处理，现价不进场。随时能买的娃再便宜也不进；有真实需求、很久没补货、低位企稳的才分批建仓。',
+          categoryName
+        ]
+      );
+    }
+  },
+  {
+    id: '20261223_003_popmart_messenger_star_portrait',
+    name: 'Record Messenger Star channel, hype start and price base date',
+    run: async (db) => {
+      if (!(await migrationTableExists(db, 'category_profiles'))) return;
+      const target = ['泡泡玛特', '星星人系列', '信使星搪胶毛绒吊卡'];
+      const category = await dbGet(db, 'SELECT id FROM categories WHERE name = ?', [target[0]]);
+      if (!category) return;
+      const findProfile = () => dbGet(
+        db,
+        `SELECT * FROM category_profiles
+          WHERE category_name = ? AND object_name = ? AND variant_name = ? AND COALESCE(is_deleted, 0) = 0
+          ORDER BY id LIMIT 1`,
+        target
+      );
+      let profile = await findProfile();
+      if (!profile) {
+        await dbRun(
+          db,
+          `INSERT INTO category_profiles
+            (category_id, category_name, object_name, variant_name, extra_json, status, note, is_deleted)
+           VALUES (?, ?, ?, ?, '{}', 'active', '2026-12-23 用户口述', 0)`,
+          [category.id, ...target]
+        );
+        profile = await findProfile();
+      }
+      let extra: Record<string, unknown> = {};
+      try {
+        const parsed = JSON.parse(profile.extra_json || '{}');
+        if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) extra = parsed;
+      } catch {
+        extra = {};
+      }
+      extra.supply_state = extra.supply_state || {
+        status: 'sold_out',
+        confirmed_at: '2026-12-23',
+        note: '线上暂时没货。只有送到家，没有门店，渠道和 MOKOKO 一样。'
+      };
+      extra.price_base_from = extra.price_base_from || '2026-09-24';
+      const append = (current: unknown, text: string) => (
+        [String(current || '').trim(), text].filter(Boolean).join('\n\n')
+      );
+      await dbRun(
+        db,
+        `UPDATE category_profiles
+            SET sales_mode = ?, price_pattern = ?, decision_notes = ?, extra_json = ?, updated_at = CURRENT_TIMESTAMP
+          WHERE id = ?`,
+        [
+          append(profile.sales_mode, '只有送到家，没有门店，渠道和 MOKOKO 一样。'),
+          append(profile.price_pattern, '首发货少，被爆炒到 330–400。2026-09-16 一天从 349 掉到 229，09-24 再从 228 掉到 182，之后三个月在 165–191 之间。首发高价不可重复，不能当反弹目标，位置和波段从 2026-09-24 起算。'),
+          append(profile.decision_notes, '可以做，但只按 165–191 这个区间看，不拿 300 多当目标价。供给只看送到家：一恢复随便买就停手，长期不补才考虑分批。'),
+          JSON.stringify(extra),
+          profile.id
+        ]
+      );
+    }
+  },
+  {
+    id: '20261223_004_dragon_note_cost_and_spread_categories',
+    name: 'Record dragon note dealer cost and mark spread-only categories',
+    run: async (db) => {
+      if (!(await migrationTableExists(db, 'category_profiles'))) return;
+      const append = (current: unknown, text: string) => (
+        [String(current || '').trim(), text].filter(Boolean).join('\n\n')
+      );
+      const patchCategory = async (
+        categoryName: string,
+        texts: Partial<Record<'supply_mode' | 'sales_mode' | 'operating_discipline' | 'data_caliber' | 'decision_notes', string>>,
+        extraPatch: Record<string, unknown>
+      ) => {
+        const category = await dbGet(db, 'SELECT id FROM categories WHERE name = ?', [categoryName]);
+        if (!category) return;
+        const find = () => dbGet(
+          db,
+          `SELECT * FROM category_profiles
+            WHERE category_name = ? AND COALESCE(object_name, '') = '' AND COALESCE(variant_name, '') = ''
+              AND COALESCE(is_deleted, 0) = 0 ORDER BY id LIMIT 1`,
+          [categoryName]
+        );
+        let profile = await find();
+        if (!profile) {
+          await dbRun(
+            db,
+            `INSERT INTO category_profiles
+              (category_id, category_name, object_name, variant_name, business_style, extra_json, status, note, is_deleted)
+             VALUES (?, ?, '', '', 'channel_spread', '{}', 'active', '2026-12-23 用户口述', 0)`,
+            [category.id, categoryName]
+          );
+          profile = await find();
+        }
+        let extra: Record<string, unknown> = {};
+        try {
+          const parsed = JSON.parse(profile.extra_json || '{}');
+          if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) extra = parsed;
+        } catch {
+          extra = {};
+        }
+        const columns = Object.keys(texts) as Array<keyof typeof texts>;
+        await dbRun(
+          db,
+          `UPDATE category_profiles SET ${[...columns, 'extra_json'].map(column => `${column} = ?`).join(', ')},
+              updated_at = CURRENT_TIMESTAMP WHERE id = ?`,
+          [
+            ...columns.map(column => append(profile[column], String(texts[column]))),
+            JSON.stringify({ ...extra, ...extraPatch }),
+            profile.id
+          ]
+        );
+      };
+
+      await patchCategory('纪念钞', {
+        supply_mode: '2026-12-23 补充：龙钞货源集中，发行量锁死，不会像泡泡玛特那样被官方补货砸盘。',
+        decision_notes: '2026-12-23 币商成本：散张约 40–50（用户了解到的口径）。跌进成本区可以分批；还在下跌时只先进一小批，企稳再加。标10 折成单张再比。'
+      }, { dealer_cost: { low: 40, high: 50, unit: '散张', confirmed_at: '2026-12-23' } });
+
+      const spreadCaliber = '2026-12-23：系统里记的是回收价/档口报价，是出货价。曲线走低不等于便宜，不按波段判断。';
+      await patchCategory('白酒', {
+        sales_mode: '搬砖货，撸货品类：赚电商促销和出货价之间的差价，不看波段。',
+        data_caliber: spreadCaliber
+      }, {});
+      for (const categoryName of ['苹果手机', '游戏机']) {
+        await patchCategory(categoryName, {
+          data_caliber: spreadCaliber,
+          decision_notes: '2026-12-23：撸货品类，看差价。电商到手价很低时可以做一下，但动手前先核实档口成交价，确认好不好出。'
+        }, {});
+      }
+      for (const categoryName of ['OPPO', 'VIVO']) {
+        await patchCategory(categoryName, {}, {
+          trade_block: { since: '2026-09-30', reason: '未激活机卖出后可能被空中激活，档口会找上门退钱，政策清楚前不做。' }
+        });
+      }
+    }
+  },
+  {
+    id: '20261223_005_silver_dragon_entry_plan',
+    name: 'Record 2025 silver dragon leader entry plan',
+    run: async (db) => {
+      if (!(await migrationTableExists(db, 'category_profiles'))) return;
+      const target = ['纪念币', '龙银币', '2025年信泰评级'];
+      const category = await dbGet(db, 'SELECT id FROM categories WHERE name = ?', [target[0]]);
+      if (!category) return;
+      const existing = await dbGet(
+        db,
+        `SELECT id FROM category_profiles
+          WHERE category_name = ? AND object_name = ? AND variant_name = ? AND COALESCE(is_deleted, 0) = 0`,
+        target
+      );
+      if (existing) return;
+      await dbRun(
+        db,
+        `INSERT INTO category_profiles
+          (category_id, category_name, object_name, variant_name, business_style, price_pattern, decision_notes, extra_json, status, note, is_deleted)
+         VALUES (?, ?, ?, ?, 'dip_buy', ?, ?, ?, 'active', '2026-12-23 用户确认', 0)`,
+        [
+          category.id,
+          ...target,
+          '25 年是龙头，比白银硬：2026-01-29 到 12-22 白银从 30 跌到 8.5，25 龙银从 1100 跌到 750；7 月初到 8 月底白银涨 9%，它涨 27%。26 龙银不硬，跌幅和白银差不多。',
+          '2026-12-23 用户确认：700 附近进第一小批，银价企稳再加；跌破 700 收不回来就停手，说明龙头溢价松了。26 龙银只跟银价看，银价没企稳不碰。溢价率暂时不做。',
+          JSON.stringify({ entry_plan: { first_batch: 700, confirmed_at: '2026-12-23' } })
+        ]
+      );
+    }
   }
 ];
 

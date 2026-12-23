@@ -5,6 +5,16 @@ import {
   loadPreciousMetalLatestSignals,
   type PreciousMetalLatestSignal
 } from '../services/preciousMetalLatestSignal';
+import { applyCategoryPlaybooks } from '../services/categoryPlaybookService';
+import {
+  isPopmartSupplyStatus,
+  loadPopmartAssessments,
+  POPMART_CATEGORY_NAME,
+  POPMART_SWING_MODEL_VERSION,
+  POPMART_SWING_WINDOW_DAYS,
+  savePopmartSupplyState,
+  type PopmartSwingAssessment
+} from '../services/popmartSwingService';
 
 const router = express.Router();
 
@@ -1241,6 +1251,38 @@ const buildStrategyAssessment = ({
   };
 };
 
+// 泡泡玛特用独立的 180 天波段规则，覆盖通用算法里基于 30 天区间的结论。
+const applyPopmartAssessment = (item: any, assessment: PopmartSwingAssessment) => {
+  const rawScore = clampScore(assessment.wave_rate * 2);
+  const score = parseFloat((assessment.wave_passed ? rawScore : Math.min(rawScore, 39)).toFixed(2));
+  const positionRate = parseFloat(assessment.position_rate.toFixed(2));
+  const waveAmount = parseFloat(assessment.wave_amount.toFixed(2));
+  const waveRate = parseFloat(assessment.wave_rate.toFixed(2));
+  Object.assign(item, {
+    strategy_tag: assessment.strategy_tag,
+    strategy_hint: assessment.strategy_hint,
+    action_hint: assessment.strategy_hint,
+    score,
+    elasticity_score: score,
+    elasticity_level: getElasticityLevel(score),
+    elasticity_amount: waveAmount,
+    elasticity_rate: waveRate,
+    effective_swing_amount: waveAmount,
+    effective_swing_rate: waveRate,
+    completed_swing_count: assessment.wave_passed ? 1 : 0,
+    tradable_space_passed: assessment.wave_passed,
+    tradable_space_hint: assessment.strategy_hint,
+    elasticity_pattern: assessment.wave_passed ? '180天有浪' : '180天没浪',
+    position_rate: positionRate,
+    position_level: positionRate >= 70 ? '高位' : positionRate < 35 ? '低位' : '中位',
+    position_window_days: POPMART_SWING_WINDOW_DAYS,
+    is_bottom_testing: false,
+    recent_spike_pullback: false,
+    score_model_version: POPMART_SWING_MODEL_VERSION,
+    popmart_swing: assessment
+  });
+};
+
 // 弹性/硬度分析接口
 router.get('/', async (req, res) => {
   try {
@@ -1481,7 +1523,7 @@ router.get('/', async (req, res) => {
       const rangeChangeAmount = currentPrice - startPrice;
       const rangeChangeRate = startPrice > 0 ? (rangeChangeAmount / startPrice) * 100 : 0;
       
-      // 弹性指标（统一按近 30 天原口径计算，泡泡玛特暂不做特殊长周期/平滑覆盖）
+      // 弹性指标（统一按近 30 天口径计算；泡泡玛特最后由 popmartSwingService 覆盖）
       const elasticity = calculateElasticity(elasticityWindowPrices);
       const swingMetrics = calculateSwingMetrics(elasticityWindowPrices, target.category_name);
       const elasticityPriceDifferences = calculatePriceDifferences(elasticityWindowPrices, elasticityWindowDates);
@@ -1757,6 +1799,18 @@ router.get('/', async (req, res) => {
       });
     }
 
+    if (results.some(item => item.category_name === POPMART_CATEGORY_NAME)) {
+      const assessments = await loadPopmartAssessments(db, analysisEndDate);
+      results.forEach(item => {
+        if (item.category_name !== POPMART_CATEGORY_NAME) return;
+        const assessment = assessments.get(`${item.object_name}|${item.variant_name}`);
+        if (assessment) applyPopmartAssessment(item, assessment);
+      });
+    }
+
+    // 龙钞看币商成本，白酒/手机/游戏机看差价
+    await applyCategoryPlaybooks(db, results, analysisEndDate);
+
     // 计算同组排名
     const objectGroups: Record<string, any[]> = {};
     results.forEach(item => {
@@ -1789,7 +1843,7 @@ router.get('/', async (req, res) => {
       meta: {
         score_model_version: DUAL_SCORE_MODEL_VERSION,
         strength_judges: '周期内高位停留、冲高后回撤抵抗、高低点结构和稳定性；样本量只决定可信度，不参与加分。',
-        elasticity_judges: '先识别跌下来后又弹上去的完整波段，再按品类同时核对观察窗口上下限金额和比例；可做空间不足时弹性分封顶 39。零次不能算高弹性，一次最多中弹性。泡泡玛特卖出先扣 3% 综合费用，CS2饰品按 2% 综合卖出与提现费率扣减净波段空间，扣完仍要同时达到金额和比例门槛。',
+        elasticity_judges: '先识别跌下来后又弹上去的完整波段，再按品类同时核对观察窗口上下限金额和比例；可做空间不足时弹性分封顶 39。零次不能算高弹性，一次最多中弹性。泡泡玛特单独按近 180 天先低后高的最大一波计算，卖出先扣 3%，并先看人工标注的供给状态；CS2饰品按 2% 综合卖出与提现费率扣减净波段空间，扣完仍要同时达到金额和比例门槛。',
         position_affects_action: '低位用于拿货观察，中位等待，高位兑现或不追。',
         elasticity_scoring_window_days: elasticityScoringWindowDays,
         elasticity_scoring_start_date: elasticityScoringStartDate || null,
@@ -1803,6 +1857,47 @@ router.get('/', async (req, res) => {
       status: "error", 
       message: errorMessage 
     });
+  }
+});
+
+// 标注泡泡玛特供给状态；variant_name 为空表示整个系列
+router.put('/popmart-supply-state', async (req, res) => {
+  try {
+    const objectName = String(req.body?.object_name ?? '').trim();
+    const variantName = String(req.body?.variant_name ?? '').trim();
+    const rawStatus = String(req.body?.status ?? '').trim();
+    const note = req.body?.note === undefined ? undefined : String(req.body.note).trim().slice(0, 500);
+    if (!objectName) {
+      return res.status(400).json({ status: 'error', message: '对象名称不能为空' });
+    }
+    if (rawStatus && !isPopmartSupplyStatus(rawStatus)) {
+      return res.status(400).json({ status: 'error', message: '供给状态不合法' });
+    }
+    const db = await getDb();
+    const target = await db.get(
+      `SELECT o.id FROM objects o
+         JOIN categories c ON c.id = o.category_id
+        WHERE c.name = ? AND o.name = ?
+          AND (? = '' OR EXISTS (SELECT 1 FROM variants v WHERE v.object_id = o.id AND v.name = ?))`,
+      [POPMART_CATEGORY_NAME, objectName, variantName, variantName]
+    );
+    if (!target) {
+      return res.status(404).json({ status: 'error', message: '泡泡玛特下没有这个对象或变体' });
+    }
+    // 用北京时间的日期作为确认日
+    const confirmedAt = new Date(Date.now() + 8 * 60 * 60 * 1000).toISOString().slice(0, 10);
+    const status = isPopmartSupplyStatus(rawStatus) ? rawStatus : null;
+    await savePopmartSupplyState(db, {
+      object_name: objectName,
+      variant_name: variantName,
+      status,
+      note,
+      confirmed_at: confirmedAt
+    });
+    res.json({ status: 'success', data: { status, confirmed_at: status ? confirmedAt : null } });
+  } catch (error) {
+    console.error('popmart-supply-state error:', error);
+    res.status(500).json({ status: 'error', message: error instanceof Error ? error.message : '保存供给状态失败' });
   }
 });
 
