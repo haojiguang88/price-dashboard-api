@@ -496,7 +496,7 @@ test("悠悠 CS2 单页超过 8 条普通求购时 bid_qty 不被截断", async 
   }
 });
 
-test("悠悠 CS2 同日全专收清空会覆盖旧 bid 快照", async () => {
+test("悠悠 CS2 同日全专收时保留已采求购价，旧求购价高于在售底才清空", async () => {
   const directory = await mkdtemp(path.join(os.tmpdir(), "youpin-cs2-replace-"));
   const filename = path.join(directory, "business.db");
   const fixturePath = path.join(directory, "fixture.json");
@@ -546,7 +546,29 @@ test("悠悠 CS2 同日全专收清空会覆盖旧 bid 快照", async () => {
     );
     assert.equal(Number(firstLevels.total), 1);
 
-    runScript(filename, [], { fixture: FIXTURE });
+    const priceSql = `SELECT price, price_kind FROM price_records
+        WHERE category = ? AND object_name = ? AND variant = ? AND date = ?`;
+    const priceParams = [YOUPIN_CS2_CATEGORY_NAME, "AWP 二西莫夫", "久经沙场", "2026-11-23"];
+    const keptRun = runScript(filename, [], { fixture: FIXTURE });
+    assert.equal(Number(keptRun.kept_bid_count), 1);
+    assert.match(keptRun.message, /保留当天求购价 1 个/);
+    const keptPrice = await db.get(priceSql, priceParams);
+    assert.equal(Number(keptPrice.price), 120);
+    assert.equal(keptPrice.price_kind, "bid");
+    const keptBook = await db.get("SELECT bid_price, bid_qty FROM market_book_snapshots WHERE id = ?", [first.id]);
+    assert.equal(Number(keptBook.bid_price), 120);
+    assert.equal(Number(keptBook.bid_qty), 6);
+
+    await db.run(
+      `UPDATE price_records SET price = 295
+        WHERE category = ? AND object_name = ? AND variant = ? AND date = ?`,
+      priceParams
+    );
+    const clearedRun = runScript(filename, [], { fixture: FIXTURE });
+    assert.equal(Number(clearedRun.kept_bid_count), 0);
+    const clearedPrice = await db.get(priceSql, priceParams);
+    assert.equal(Number(clearedPrice.price), 139.99);
+    assert.equal(clearedPrice.price_kind, "flash_min");
     const cleared = await db.get(
       `SELECT id, bid_price, bid_qty, flash_min_price, display_price, price_kind
          FROM market_book_snapshots
@@ -705,4 +727,130 @@ print(json.dumps({"ok": True, "calls": client.calls}))
     throw new Error(output || `python exited ${result.status}`);
   }
   assert.match(output, /"ok": true/);
+});
+
+// 用假网络和假时钟跑真实的重试、翻页和熔断逻辑。
+const FAKE_NETWORK_PRELUDE = `
+import json, sys
+from pathlib import Path
+sys.path.insert(0, str(Path("scripts/business").resolve()))
+import youpin_cs2 as y
+
+clock = {"now": 1.0}
+y.time.sleep = lambda seconds: clock.__setitem__("now", clock["now"] + seconds)
+y.time.monotonic = lambda: clock["now"]
+LIMITED = {"code": 85100, "msg": "系统繁忙"}
+targets = [
+    {"external_key": f"sku-{i}", "object": f"SKU {i}", "variant": "", "market_hash_name": f"SKU {i}", "template_id": str(i)}
+    for i in range(1, 21)
+]
+
+def detail(body):
+    return {"code": 0, "data": {"templateInfo": {
+        "Id": body["templateId"], "commodityHashName": f"SKU {body['templateId']}", "MinPrice": 100, "OnSaleCount": 5}}}
+
+def order(no, price, abrade="不限"):
+    return {"purchaseNo": no, "purchasePrice": price, "surplusQuantity": 2, "abradeText": abrade}
+
+def purchase(orders, total=None):
+    return {"code": 0, "data": {"purchaseOrderResponseList": orders, "total": total}}
+
+def full_page(body):
+    return purchase([order(f"{body['templateId']}-{i}", 90 - i) for i in range(5)], 10)
+
+def collect(respond, count=20):
+    clock["now"] = 1.0
+    y.post_json_once = lambda url, body, timeout=25: respond(url, body)
+    result = y.collect_records(
+        y.YoupinClient(interval_sec=4), targets[:count], "CS2饰品", "悠悠有品", "2026-12-23", False, "/tmp/youpin-unused.db", False
+    )
+    return result, (clock["now"] - 1.0) / 60
+`;
+
+const runFakeNetwork = (body: string) => {
+  const result = spawnSync(PYTHON_BIN, ["-c", `${FAKE_NETWORK_PRELUDE}\n${body}\nprint(json.dumps({"ok": True}))`], {
+    encoding: "utf8",
+    cwd: process.cwd()
+  });
+  const output = `${result.stdout || ""}\n${result.stderr || ""}`.trim();
+  assert.equal(result.status, 0, output);
+  assert.match(output, /"ok": true/);
+};
+
+test("悠悠 CS2 已有命中后连续 3 次 85100 也停止，并保留已采价格", () => {
+  runFakeNetwork(`
+def respond(url, body):
+    if body["templateId"] != 1:
+        return LIMITED
+    return detail(body) if url == y.APP_DETAIL_URL else full_page(body)
+
+(records, _seen, matched, missing, errors, stats), minutes = collect(respond)
+assert matched == ["sku-1"], matched
+assert records[0]["price"] == 90
+assert [item["external_key"] for item in errors] == ["sku-2", "sku-3", "sku-4"], errors
+assert stats["unattempted"] == 16, stats
+assert len(missing) == 19
+assert missing["sku-20"] == y.RATE_LIMIT_UNATTEMPTED_MESSAGE
+assert minutes < 10, minutes
+`);
+});
+
+test("悠悠 CS2 单个 SKU 读超时或断连只跳过自己", () => {
+  runFakeNetwork(`
+import socket
+from http.client import IncompleteRead, RemoteDisconnected
+
+class BrokenResponse:
+    def __init__(self, error): self.error = error
+    def __enter__(self): return self
+    def __exit__(self, *args): return False
+    def read(self): raise self.error
+
+original_once = y.post_json_once
+failures = {2: socket.timeout("The read operation timed out"), 3: IncompleteRead(b""), 4: ConnectionResetError("reset"), 5: RemoteDisconnected("closed")}
+
+def respond(url, body):
+    error = failures.get(body["templateId"])
+    if error is not None:
+        y.urlopen = lambda *args, **kwargs: BrokenResponse(error)
+        return original_once(url, body)
+    return detail(body) if url == y.APP_DETAIL_URL else full_page(body)
+
+(_records, _seen, matched, missing, errors, stats), _minutes = collect(respond)
+assert len(matched) == 16, matched
+assert sorted(missing) == ["sku-2", "sku-3", "sku-4", "sku-5"], missing
+assert all("网络失败" in item["message"] for item in errors), errors
+assert stats["unattempted"] == 0
+`);
+});
+
+test("悠悠 CS2 求购后续页限流时保留首页价格且不退避", () => {
+  runFakeNetwork(`
+def respond(url, body):
+    if url == y.APP_DETAIL_URL:
+        return detail(body)
+    if body["pageIndex"] > 1:
+        return LIMITED
+    return purchase([order("a", 90), order("b", 95, "0.15-0.18")], 40)
+
+(records, _seen, matched, _missing, errors, _stats), minutes = collect(respond)
+assert len(matched) == 20 and not errors, errors
+assert all(item["price"] == 90 and item["price_kind"] == "bid" for item in records)
+assert minutes < 5, minutes
+`);
+});
+
+test("悠悠 CS2 首页没有普通求购且后续页限流时不误用在售价", () => {
+  runFakeNetwork(`
+def respond(url, body):
+    if url == y.APP_DETAIL_URL:
+        return detail(body)
+    if body["pageIndex"] > 1:
+        return LIMITED
+    return purchase([order("special", 95, "0.15-0.18")], 40)
+
+(records, _seen, matched, missing, errors, _stats), _minutes = collect(respond, count=1)
+assert not records and not matched
+assert "85100" in missing["sku-1"] and len(errors) == 1
+`);
 });

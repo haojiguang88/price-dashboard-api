@@ -19,6 +19,7 @@ import sys
 import time
 import uuid
 from datetime import datetime
+from http.client import HTTPException
 from pathlib import Path
 from typing import Any
 from urllib.error import HTTPError, URLError
@@ -54,6 +55,7 @@ RATE_LIMIT_ABORT_MESSAGE = (
     "悠悠接口连续 3 个 SKU 返回 85100 且尚未命中任何流通款，已快速熔断。"
     "可能是设备头/版本号配置异常，或出口被限流。"
 )
+RATE_LIMIT_UNATTEMPTED_MESSAGE = "悠悠接口连续 3 个 SKU 返回 85100，本轮提前停止，该流通款未采。"
 DEFAULT_APP_VERSION = "5.52.3"
 MIN_APP_VERSION = (5, 50, 0)
 LOGIN_CODES = {84103, 84101, 401, 403, 2002, "84103", "84101", "401", "403", "2002"}
@@ -241,6 +243,9 @@ def post_json_once(url: str, body: dict[str, Any], timeout: int = 25) -> dict[st
         raise YoupinError(f"悠悠接口 HTTP {exc.code}：{snippet or url}") from None
     except URLError as exc:
         raise YoupinError(f"悠悠接口网络失败：{exc.reason}") from None
+    except (OSError, HTTPException) as exc:
+        # 读响应阶段的超时/断连不会被包成 URLError；不转换会中断整轮采集。
+        raise YoupinError(f"悠悠接口网络失败：{exc or type(exc).__name__}") from None
     try:
         data = json.loads(raw)
     except json.JSONDecodeError as exc:
@@ -250,11 +255,17 @@ def post_json_once(url: str, body: dict[str, Any], timeout: int = 25) -> dict[st
     return data
 
 
-def post_json(url: str, body: dict[str, Any], token: str = "", timeout: int = 25) -> dict[str, Any]:
+def post_json(
+    url: str,
+    body: dict[str, Any],
+    token: str = "",
+    timeout: int = 25,
+    max_retries: int = RATE_LIMIT_RETRIES,
+) -> dict[str, Any]:
     """带 85100 退避重试的 App 接口调用（限流按路径计分，冷却约 1 分钟自愈）。"""
     data = post_json_once(url, body, timeout=timeout)
     retries = 0
-    while youpin_code(data) == RATE_LIMIT_CODE and retries < RATE_LIMIT_RETRIES:
+    while youpin_code(data) == RATE_LIMIT_CODE and retries < max_retries:
         retries += 1
         time.sleep(RATE_LIMIT_BACKOFF_SEC)
         data = post_json_once(url, body, timeout=timeout)
@@ -904,13 +915,15 @@ class YoupinClient:
             return {"Code": 0, "Data": {"purchaseOrderResponseList": []}}
         return None
 
-    def _fetch_purchase_page(self, template_id: str, page_index: int) -> dict[str, Any] | None:
+    def _fetch_purchase_page(
+        self, template_id: str, page_index: int, max_retries: int = RATE_LIMIT_RETRIES
+    ) -> dict[str, Any] | None:
         if self.fixture:
             return self._fixture_purchase_payload(template_id, page_index)
         template_value: Any = int(template_id) if str(template_id).isdigit() else template_id
         body = {"templateId": template_value, "pageIndex": page_index, "pageSize": 20, "showMaxPriceFlag": False}
         self._pace()
-        return post_json(APP_PURCHASE_URL, body, self.token)
+        return post_json(APP_PURCHASE_URL, body, self.token, max_retries=max_retries)
 
     def purchase_book(self, template_id: str, ask_price=None) -> dict[str, Any] | None:
         if not template_id:
@@ -927,18 +940,18 @@ class YoupinClient:
         used_extra_page = False
         page1_api_total = None
         for page_index in range(1, 5):
+            # 已有普通求购时，后续页只是补深度：失败就收下已有页，也不为它退避等待。
+            # 还没有普通求购时必须报错，否则会把“没翻到”误当成“没有求购”，改用在售价。
+            has_bid = bool(merged)
             try:
-                payload = self._fetch_purchase_page(template_id, page_index)
-            except YoupinError as exc:
-                if page_index > 1 and is_youpin_login_error(exc):
+                payload = self._fetch_purchase_page(
+                    template_id, page_index, max_retries=0 if has_bid else RATE_LIMIT_RETRIES
+                )
+                if payload is None:
                     break
-                raise
-            if payload is None:
-                break
-            try:
                 ensure_youpin_ok(payload, "悠悠求购")
             except YoupinError as exc:
-                if page_index > 1 and is_youpin_login_error(exc):
+                if page_index > 1 and (has_bid or is_youpin_login_error(exc)):
                     break
                 raise
             rows = iter_rows(payload)
@@ -990,10 +1003,40 @@ class YoupinClient:
         }
 
 
+def should_keep_same_day_bid(db_path: str, record: dict[str, Any]) -> bool:
+    """求购接口翻页不生效，首页全是专收时会漏掉普通求购；别用在售价盖掉当天已采到的求购价。
+
+    旧求购价高于最新在售底时已失效，仍允许覆盖。
+    """
+    if record.get("price_kind") != "flash_min":
+        return False
+    conn = sqlite3.connect(db_path)
+    try:
+        if not has_price_kind_column(conn):
+            return False
+        row = conn.execute(
+            """
+            SELECT price, price_kind
+            FROM price_records
+            WHERE date = ? AND category = ? AND object_name = ? AND COALESCE(variant, '') = ?
+            ORDER BY id DESC
+            LIMIT 1
+            """,
+            (record["price_date"], record["category"], record["object"], record["variant"]),
+        ).fetchone()
+    finally:
+        conn.close()
+    return bool(row and row[1] == "bid" and float(row[0]) <= float(record["price"]))
+
+
 def persist_collected_record(db_path: str, record: dict[str, Any]) -> str:
     """Write one SKU before the next request. A timeout then keeps the rows already saved."""
-    _inserted, _updated, _skipped, results = upsert_price_records(db_path, [record], dry_run=False)
-    upsert_market_book(db_path, record, record.get("book") or {}, source_key=SOURCE_KEY)
+    if should_keep_same_day_bid(db_path, record):
+        # 价格和盘口一起保留：持仓退出价、卖出计划优先读盘口里的求购价。
+        results = [{**record, "action": "keep_bid"}]
+    else:
+        _inserted, _updated, _skipped, results = upsert_price_records(db_path, [record], dry_run=False)
+        upsert_market_book(db_path, record, record.get("book") or {}, source_key=SOURCE_KEY)
     external_key = str(record.get("mapping_external_key") or "").strip()
     if external_key:
         mark_source_mappings_seen(db_path, SOURCE_KEY, [external_key])
@@ -1023,7 +1066,9 @@ def collect_records(
     skipped = 0
     book_count = 0
     consecutive_rate_limits = 0
-    for target in targets:
+    unattempted_count = 0
+    kept_bid_count = 0
+    for index, target in enumerate(targets):
         external_key = target["external_key"]
         try:
             quote = client.resolve_quote(target)
@@ -1066,7 +1111,10 @@ def collect_records(
             if commit_each:
                 action = persist_collected_record(db_path, record)
                 record["action"] = action
-                book_count += 1
+                if action == "keep_bid":
+                    kept_bid_count += 1
+                else:
+                    book_count += 1
                 if action == "insert":
                     inserted += 1
                 elif action == "update":
@@ -1084,8 +1132,14 @@ def collect_records(
                 mark_source_mapping_errors(db_path, SOURCE_KEY, {external_key: message})
             if "85100" in message:
                 consecutive_rate_limits += 1
-                if not matched and consecutive_rate_limits >= RATE_LIMIT_ABORT_AFTER:
-                    raise YoupinError(RATE_LIMIT_ABORT_MESSAGE) from exc
+                if consecutive_rate_limits >= RATE_LIMIT_ABORT_AFTER:
+                    if not matched:
+                        raise YoupinError(RATE_LIMIT_ABORT_MESSAGE) from exc
+                    # 已有命中：保留写好的价格，剩余 SKU 记为未采，由匹配率判断本轮成败。
+                    for rest in targets[index + 1 :]:
+                        missing[rest["external_key"]] = RATE_LIMIT_UNATTEMPTED_MESSAGE
+                        unattempted_count += 1
+                    break
             else:
                 consecutive_rate_limits = 0
     return records, seen, matched, missing, source_errors, {
@@ -1093,6 +1147,8 @@ def collect_records(
         "updated": updated,
         "skipped": skipped,
         "book_count": book_count,
+        "unattempted": unattempted_count,
+        "kept_bid": kept_bid_count,
     }
 
 
@@ -1189,7 +1245,13 @@ def main() -> int:
     if commit_each:
         mark_source_mappings_seen(str(db_path), SOURCE_KEY, seen)
 
+    unattempted_count = live_stats["unattempted"]
+    stop_note = f"；连续限流提前停止，未采 {unattempted_count} 个" if unattempted_count else ""
+    kept_bid_count = live_stats["kept_bid"]
+    keep_note = f"；保留当天求购价 {kept_bid_count} 个" if kept_bid_count else ""
     auth_error = collection_auth_failed(matched, targets, source_errors)
+    if auth_error:
+        auth_error += stop_note
     if not records or auth_error:
         if commit_each:
             mark_source_mapping_errors(str(db_path), SOURCE_KEY, missing)
@@ -1234,8 +1296,10 @@ def main() -> int:
             "status": "success",
             "message": (
                 f"悠悠 CS2 价格更新完成：新增 {inserted}，更新 {updated}，跳过 {skipped}，"
-                f"盘口 {book_count}，匹配 {len(matched)}/{len(targets)}"
+                f"盘口 {book_count}，匹配 {len(matched)}/{len(targets)}{keep_note}{stop_note}"
             ),
+            "unattempted_count": unattempted_count,
+            "kept_bid_count": kept_bid_count,
             "inserted_count": inserted,
             "updated_count": updated,
             "skipped_count": skipped,
