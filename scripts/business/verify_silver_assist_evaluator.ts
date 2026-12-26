@@ -103,7 +103,8 @@ const expectedExtremeClusters = [
   { start: "2011-05-06", end: "2011-05-30" },
   { start: "2020-03-20", end: "2020-04-15" },
   { start: "2020-08-12", end: "2020-08-18" },
-  { start: "2026-01-05", end: "2026-04-20" }
+  { start: "2026-01-05", end: "2026-04-20" },
+  { start: "2026-12-04", end: "2026-12-09" }
 ];
 
 const round = (value: number | null | undefined) => {

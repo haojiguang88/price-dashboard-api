@@ -718,9 +718,9 @@ const buildActionBias = (evaluation: SilverSwingEvaluation, rules: any[] = []) =
     }
     if (buyReduced) {
       return {
-        buy_permission: "reduced",
+        buy_permission: "blocked",
         sell_discipline: "watch",
-        position_hint: "只允许底仓/小仓观察，不新增波段仓，不一把打满。",
+        position_hint: "价格明显跑在年线上方，不新增仓位，不追高；已有仓位按卖出纪律管理。",
         summary: `价格已经明显跑在年线上方。${metricText}，距MA20 ${formatSignedPercent(ma20Stretch)}。`
       };
     }

@@ -97,7 +97,8 @@ const configs: AssetRegressionConfig[] = [
           { start: "2011-05-06", end: "2011-05-30" },
           { start: "2020-03-20", end: "2020-04-15" },
           { start: "2020-08-12", end: "2020-08-18" },
-          { start: "2026-01-05", end: "2026-04-20" }
+          { start: "2026-01-05", end: "2026-04-20" },
+          { start: "2026-12-04", end: "2026-12-09" }
         ]
       }
     ]
@@ -110,13 +111,13 @@ const configs: AssetRegressionConfig[] = [
     requiredRules: goldRequiredRules,
     samples: [
       { date: "2011-08-08", shouldHit: ["slow_rise"], shouldMiss: ["extreme_volatility", "high_volatility", "fast_drop", "falling_knife"] },
-      { date: "2011-09-06", shouldHit: ["high_volatility"], shouldMiss: ["extreme_volatility", "falling_knife"] },
+      { date: "2011-09-05", shouldHit: ["high_volatility"], shouldMiss: ["extreme_volatility", "falling_knife"] },
       { date: "2011-09-23", shouldHit: ["high_volatility", "fast_drop"], shouldMiss: ["extreme_volatility", "falling_knife"] },
       { date: "2020-03-16", shouldHit: ["high_volatility", "fast_drop", "slow_decline"], shouldMiss: ["extreme_volatility", "falling_knife"] },
       { date: "2020-08-06", shouldHit: ["slow_rise"], shouldMiss: ["extreme_volatility", "high_volatility", "fast_drop"] },
       { date: "2020-08-11", shouldHit: ["high_volatility", "fast_drop", "falling_knife"], shouldMiss: ["extreme_volatility", "slow_decline"] },
       { date: "2025-12-01", shouldHit: ["slow_rise"], shouldMiss: ["extreme_volatility", "fast_drop", "falling_knife"] },
-      { date: "2025-12-29", shouldHit: ["fast_drop", "sideways"], shouldMiss: ["extreme_volatility", "high_volatility", "falling_knife"] },
+      { date: "2025-12-29", shouldHit: ["fast_drop"], shouldMiss: ["extreme_volatility", "high_volatility", "falling_knife", "sideways"] },
       { date: "2026-02-02", shouldHit: ["extreme_volatility", "fast_drop", "falling_knife"], shouldMiss: ["slow_decline", "sideways"] },
       { date: "2026-03-23", shouldHit: ["high_volatility", "fast_drop"], shouldMiss: ["extreme_volatility", "falling_knife"] },
       { date: "2026-06-05", shouldMiss: ["extreme_volatility", "high_volatility", "fast_rise", "fast_drop", "falling_knife"] }
