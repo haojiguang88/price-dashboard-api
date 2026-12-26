@@ -17165,6 +17165,16 @@ ${marker}：大网红本人亲自上阵、加价卖货。币圈一批大佬反�
         ]
       );
     }
+  },
+  {
+    id: '20261226_001_price_records_category_date_index',
+    name: 'Add price_records category-date index',
+    run: async (db) => {
+      await dbExec(db, `
+        CREATE INDEX IF NOT EXISTS idx_price_records_category_date
+          ON price_records(category, date, id);
+      `);
+    }
   }
 ];
 

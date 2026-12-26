@@ -1,6 +1,6 @@
 import express from "express";
 import { randomUUID } from "node:crypto";
-import getDb, { withTransaction } from "../config/database";
+import getDb, { getDatabasePath, withTransaction } from "../config/database";
 import { isValidDateOnly } from "../utils/dateValidation";
 import {
   buildPriceImportPreview,
@@ -29,6 +29,30 @@ import {
 } from "../services/marketBookService";
 
 const router = express.Router();
+
+const PRICE_INSIGHTS_CACHE_TTL_MS = 60_000;
+const priceInsightsCache = new Map<string, { expiresAt: number; payload: unknown }>();
+
+const clearPriceInsightsCache = () => {
+  priceInsightsCache.clear();
+};
+
+const readPriceInsightsCache = (refresh: boolean) => {
+  if (refresh) return null;
+  const cached = priceInsightsCache.get(getDatabasePath());
+  if (!cached || cached.expiresAt <= Date.now()) {
+    if (cached) priceInsightsCache.delete(getDatabasePath());
+    return null;
+  }
+  return cached.payload;
+};
+
+const writePriceInsightsCache = (payload: unknown) => {
+  priceInsightsCache.set(getDatabasePath(), {
+    expiresAt: Date.now() + PRICE_INSIGHTS_CACHE_TTL_MS,
+    payload
+  });
+};
 
 type QiandaoVolumeInsightRow = QiandaoVolumeRankingItem & {
   category_id: number | null;
@@ -1273,6 +1297,12 @@ const attachQiandaoVolumeTargetIds = (
 
 router.get("/price-records/insights", async (req, res) => {
   try {
+    const refresh = String(req.query.refresh || "") === "1";
+    const cached = readPriceInsightsCache(refresh);
+    if (cached) {
+      return res.json(cached);
+    }
+
     const db = await getDb();
     const records = await loadActivePriceRows(db);
     const insights = buildPriceInsights(records);
@@ -1284,10 +1314,12 @@ router.get("/price-records/insights", async (req, res) => {
     insights.overview.qiandao_volume_sku_count = qiandaoVolumes.length;
     insights.qiandao_volumes = qiandaoVolumes;
 
-    res.json({
+    const payload = {
       status: "success",
       data: insights
-    });
+    };
+    writePriceInsightsCache(payload);
+    res.json(payload);
   } catch (error) {
     const errorMessage = error instanceof Error ? error.message : String(error);
     res.status(500).json({ status: "error", message: "Failed to build price insights", error: errorMessage });
@@ -1349,10 +1381,10 @@ router.get("/price-records", async (req, res) => {
       where.push("pr.object_name = ?");
       whereParams.push(String(object_name));
       if (variant !== undefined && String(variant).trim()) {
-        where.push("COALESCE(pr.variant, '') = ?");
+        where.push("pr.variant = ?");
         whereParams.push(String(variant));
       } else {
-        where.push("COALESCE(pr.variant, '') = ''");
+        where.push("(pr.variant IS NULL OR pr.variant = '')");
       }
       if (!includeArchived) {
         where.push("(c.id IS NULL OR COALESCE(c.is_archived, 0) = 0)");
@@ -1486,7 +1518,6 @@ router.get("/price-records", async (req, res) => {
          LIMIT ? OFFSET ?`,
         [...listParams, pageSize, (page - 1) * pageSize]
       );
-      const recordsWithBooks = await attachMarketBooks(db, records);
       const chartRecordsRaw = await db.all(
         `SELECT
            pr.id,
@@ -1507,6 +1538,20 @@ router.get("/price-records", async (req, res) => {
         listParams
       );
       const chartRecordsWithBooks = await attachMarketBooks(db, chartRecordsRaw);
+      const booksByRecordId = new Map<number, unknown>(
+        chartRecordsWithBooks.map((row: any) => [Number(row.id), row.book ?? null])
+      );
+      const missingBookRecords = records.filter((row: any) => !booksByRecordId.has(Number(row.id)));
+      if (missingBookRecords.length) {
+        const extraBooks = await attachMarketBooks(db, missingBookRecords);
+        for (const row of extraBooks as Array<{ id?: number; book?: unknown }>) {
+          booksByRecordId.set(Number(row.id), row.book ?? null);
+        }
+      }
+      const recordsWithBooks = records.map((row: any) => ({
+        ...row,
+        book: booksByRecordId.get(Number(row.id)) ?? null
+      }));
       const chartRecords = shouldAttachQiandaoDailyVolume(category)
         ? await attachDailyTradeVolumes(db, chartRecordsWithBooks)
         : chartRecordsWithBooks;
@@ -1529,25 +1574,41 @@ router.get("/price-records", async (req, res) => {
       });
     }
     
+    const startDate = String(req.query.start_date || "").trim();
+    const endDate = String(req.query.end_date || "").trim();
+    if (startDate && !isValidDateOnly(startDate)) {
+      return res.status(400).json({ status: "error", message: "日期格式错误" });
+    }
+    if (endDate && !isValidDateOnly(endDate)) {
+      return res.status(400).json({ status: "error", message: "日期格式错误" });
+    }
+
     let query = "SELECT * FROM price_records";
     const params = [];
+    const filters: string[] = [];
     
-    if (category || object_name || variant) {
-      query += " WHERE";
-      if (category) {
-        query += " category = ?";
-        params.push(category);
-      }
-      if (object_name) {
-        query += params.length > 0 ? " AND" : "";
-        query += " object_name = ?";
-        params.push(object_name);
-      }
-      if (variant) {
-        query += params.length > 0 ? " AND" : "";
-        query += " variant = ?";
-        params.push(variant);
-      }
+    if (category) {
+      filters.push("category = ?");
+      params.push(category);
+    }
+    if (object_name) {
+      filters.push("object_name = ?");
+      params.push(object_name);
+    }
+    if (variant) {
+      filters.push("variant = ?");
+      params.push(variant);
+    }
+    if (startDate) {
+      filters.push("date >= ?");
+      params.push(startDate);
+    }
+    if (endDate) {
+      filters.push("date <= ?");
+      params.push(endDate);
+    }
+    if (filters.length) {
+      query += ` WHERE ${filters.join(" AND ")}`;
     }
     
     const priceRecords = await db.all(query, params);
@@ -1701,6 +1762,7 @@ router.post("/price-records", async (req, res) => {
       throw error;
     }
 
+    clearPriceInsightsCache();
     res.json({
       success: true,
       message: warnings.length > 0 ? "价格记录新增成功，但检测到疑似异常价格" : "价格记录新增成功",
@@ -1853,6 +1915,7 @@ router.put("/price-records/:id", async (req, res) => {
       ? await withTransaction(updateRecord)
       : await updateRecord(db);
 
+    clearPriceInsightsCache();
     res.json({
       success: true,
       message: qualityRecheck?.resolved
@@ -1932,6 +1995,7 @@ router.post("/import/price-records/commit", async (req, res) => {
       )
     }));
 
+    clearPriceInsightsCache();
     res.json({
       success: true,
       message: execution.idempotentReplay

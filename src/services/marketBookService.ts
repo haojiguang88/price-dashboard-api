@@ -170,6 +170,18 @@ const tradeTargetKey = (category: string, objectName: string, variant: string) =
   [category, objectName, variant].join("|")
 );
 
+const variantMatchSql = (column: string, variant: string) => (
+  variant ? `${column} = ?` : `(${column} IS NULL OR ${column} = '')`
+);
+
+const variantMatchParams = (variant: string) => (variant ? [variant] : []);
+
+const dateRangeOf = (dates: string[]) => {
+  const valid = dates.filter((date) => DATE_ONLY.test(date)).sort();
+  if (!valid.length) return null;
+  return { minDate: valid[0], maxDate: valid[valid.length - 1] };
+};
+
 export const attachDailyTradeVolumes = async <T extends {
   category?: string;
   object_name?: string;
@@ -193,15 +205,34 @@ export const attachDailyTradeVolumes = async <T extends {
 
   const volumeByKey = new Map<string, number>();
   for (const target of targets) {
+    const range = dateRangeOf(
+      records
+        .filter((record) => (
+          String(record.category || "").trim() === target.category
+          && String(record.object_name || "").trim() === target.objectName
+          && String(record.variant || "").trim() === target.variant
+        ))
+        .map((record) => String(record.date || "").slice(0, 10))
+    );
+    const params: Array<string> = [
+      target.category,
+      target.objectName,
+      ...variantMatchParams(target.variant)
+    ];
+    let dateSql = "";
+    if (range) {
+      dateSql = " AND trade_date BETWEEN ? AND ?";
+      params.push(range.minDate, range.maxDate);
+    }
     const rows = await db.all(
       `SELECT trade_date,
               COALESCE(SUM(COALESCE(qty, 1)), 0) AS trade_volume
        FROM market_trades
        WHERE category = ?
          AND object_name = ?
-         AND COALESCE(variant, '') = ?
+         AND ${variantMatchSql("variant", target.variant)}${dateSql}
        GROUP BY trade_date`,
-      [target.category, target.objectName, target.variant]
+      params
     );
     for (const row of rows || []) {
       volumeByKey.set(
@@ -240,27 +271,59 @@ export const attachMarketBooks = async (
     return records.map((record) => ({ ...record, book: null }));
   }
 
-  const keys = [...new Set(records.map((record) => ({
-    category: String(record.category || "").trim(),
-    object_name: String(record.object_name || "").trim(),
-    variant: String(record.variant || "").trim(),
-    date: String(record.date || "").slice(0, 10)
-  })).filter((item) => item.category && item.object_name && item.date))];
+  const keys = [...new Map(records.map((record) => {
+    const item = {
+      category: String(record.category || "").trim(),
+      object_name: String(record.object_name || "").trim(),
+      variant: String(record.variant || "").trim(),
+      date: String(record.date || "").slice(0, 10)
+    };
+    return [bookTargetKey(item.category, item.object_name, item.variant, item.date), item] as const;
+  }).filter(([, item]) => item.category && item.object_name && item.date)).values()];
 
   if (!keys.length) {
     return records.map((record) => ({ ...record, book: null }));
   }
 
-  const snapshotParams = [
-    ...(sourceKey ? [sourceKey] : []),
-    ...keys.flatMap((item) => [item.category, item.object_name, item.variant, item.date])
-  ];
-  const snapshots = await db.all(
-    `SELECT *
-     FROM market_book_snapshots
-     WHERE ${sourceKey ? "source_key = ? AND " : ""}(${keys.map(() => "(category = ? AND object_name = ? AND COALESCE(variant, '') = ? AND date = ?)").join(" OR ")})`,
-    snapshotParams
-  );
+  const groups = [...keys.reduce((map, item) => {
+    const groupKey = tradeTargetKey(item.category, item.object_name, item.variant);
+    const existing = map.get(groupKey);
+    if (!existing) {
+      map.set(groupKey, {
+        category: item.category,
+        object_name: item.object_name,
+        variant: item.variant,
+        minDate: item.date,
+        maxDate: item.date
+      });
+      return map;
+    }
+    if (item.date < existing.minDate) existing.minDate = item.date;
+    if (item.date > existing.maxDate) existing.maxDate = item.date;
+    return map;
+  }, new Map<string, { category: string; object_name: string; variant: string; minDate: string; maxDate: string }>()).values()];
+
+  const snapshots: any[] = [];
+  for (const group of groups) {
+    const params: string[] = [
+      ...(sourceKey ? [sourceKey] : []),
+      group.category,
+      group.object_name,
+      ...variantMatchParams(group.variant),
+      group.minDate,
+      group.maxDate
+    ];
+    const rows = await db.all(
+      `SELECT *
+       FROM market_book_snapshots
+       WHERE ${sourceKey ? "source_key = ? AND " : ""}category = ?
+         AND object_name = ?
+         AND ${variantMatchSql("variant", group.variant)}
+         AND date BETWEEN ? AND ?`,
+      params
+    );
+    snapshots.push(...(rows || []));
+  }
 
   const snapshotsByKey = new Map<string, any[]>();
   for (const snapshot of snapshots || []) {
@@ -298,13 +361,28 @@ export const attachMarketBooks = async (
     }
   }
 
-  const tradeCounts = await db.all(
-    `SELECT source_key, category, object_name, COALESCE(variant, '') AS variant, trade_date, COUNT(*) AS trade_count
-     FROM market_trades
-     WHERE ${sourceKey ? "source_key = ? AND " : ""}(${keys.map(() => "(category = ? AND object_name = ? AND COALESCE(variant, '') = ? AND trade_date = ?)").join(" OR ")})
-     GROUP BY source_key, category, object_name, COALESCE(variant, ''), trade_date`,
-    snapshotParams
-  );
+  const tradeCounts: any[] = [];
+  for (const group of groups) {
+    const params: string[] = [
+      ...(sourceKey ? [sourceKey] : []),
+      group.category,
+      group.object_name,
+      ...variantMatchParams(group.variant),
+      group.minDate,
+      group.maxDate
+    ];
+    const rows = await db.all(
+      `SELECT source_key, category, object_name, COALESCE(variant, '') AS variant, trade_date, COUNT(*) AS trade_count
+       FROM market_trades
+       WHERE ${sourceKey ? "source_key = ? AND " : ""}category = ?
+         AND object_name = ?
+         AND ${variantMatchSql("variant", group.variant)}
+         AND trade_date BETWEEN ? AND ?
+       GROUP BY source_key, category, object_name, COALESCE(variant, ''), trade_date`,
+      params
+    );
+    tradeCounts.push(...(rows || []));
+  }
   const tradeCountByKey = new Map<string, number>();
   for (const row of tradeCounts || []) {
     tradeCountByKey.set(
