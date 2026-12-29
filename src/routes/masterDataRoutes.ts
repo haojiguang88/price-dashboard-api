@@ -692,7 +692,7 @@ router.get("/variants", async (req, res) => {
           SELECT MAX(pr.date) FROM price_records pr
           WHERE pr.category = c.name
             AND pr.object_name = o.name
-            AND COALESCE(pr.variant, '') = v.name
+            AND pr.variant = v.name
         ) AS last_price_date,
         v.created_at, v.updated_at
       FROM variants v
