@@ -1279,7 +1279,12 @@ const applyPopmartAssessment = (item: any, assessment: PopmartSwingAssessment) =
     is_bottom_testing: false,
     recent_spike_pullback: false,
     score_model_version: POPMART_SWING_MODEL_VERSION,
-    popmart_swing: assessment
+    popmart_swing: assessment,
+    low_trend: assessment.low_trend_status === 'lower_lows' || assessment.low_trend_status === 'new_low_breakdown'
+      ? '低点下移'
+      : assessment.low_trend_status === 'holding_or_rising'
+        ? '低点抬升'
+        : '低点持平'
   });
 };
 
@@ -1887,14 +1892,37 @@ router.put('/popmart-supply-state', async (req, res) => {
     // 用北京时间的日期作为确认日
     const confirmedAt = new Date(Date.now() + 8 * 60 * 60 * 1000).toISOString().slice(0, 10);
     const status = isPopmartSupplyStatus(rawStatus) ? rawStatus : null;
+    const luckyBag = req.body?.lucky_bag !== undefined ? Boolean(req.body.lucky_bag) : undefined;
     await savePopmartSupplyState(db, {
       object_name: objectName,
       variant_name: variantName,
       status,
+      lucky_bag: luckyBag,
       note,
       confirmed_at: confirmedAt
     });
-    res.json({ status: 'success', data: { status, confirmed_at: status ? confirmedAt : null } });
+    const saved = await db.get(
+      `SELECT extra_json FROM category_profiles
+        WHERE category_name = ? AND COALESCE(object_name, '') = ? AND COALESCE(variant_name, '') = ?
+          AND COALESCE(is_deleted, 0) = 0
+        ORDER BY id LIMIT 1`,
+      [POPMART_CATEGORY_NAME, objectName, variantName]
+    );
+    const savedState = (() => {
+      try {
+        return JSON.parse(String(saved?.extra_json || '{}')).supply_state || null;
+      } catch {
+        return null;
+      }
+    })();
+    res.json({
+      status: 'success',
+      data: {
+        status: savedState?.status ?? null,
+        lucky_bag: Boolean(savedState?.lucky_bag),
+        confirmed_at: savedState?.confirmed_at ?? null
+      }
+    });
   } catch (error) {
     console.error('popmart-supply-state error:', error);
     res.status(500).json({ status: 'error', message: error instanceof Error ? error.message : '保存供给状态失败' });
