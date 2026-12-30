@@ -8,6 +8,10 @@ import {
   loadGoldSilverRatioSummary
 } from "../services/goldSilverRatioService";
 import { loadPreciousMetalConverterContext } from "../services/preciousMetalConverterService";
+import {
+  readIntradayFlags,
+  refreshPreciousMetalMarketManual
+} from "../services/preciousMetalRefreshService";
 import { getCoinSilverPremiumContext } from "../services/coinSilverPremiumService";
 import {
   evaluateSilverSwingRules,
@@ -305,7 +309,7 @@ const loadMainQuoteSummaries = async (db: any, asOfDate: string | null = null) =
         whereParams
       ),
       db.all(
-        `SELECT trade_date, close
+        `SELECT trade_date, close, raw_json
          FROM market_anchor_daily_prices
          WHERE symbol = ? AND source = ?
            AND close IS NOT NULL
@@ -317,6 +321,7 @@ const loadMainQuoteSummaries = async (db: any, asOfDate: string | null = null) =
     ]);
     const latest = latestRows[0] || null;
     const previous = latestRows[1] || null;
+    const intraday = readIntradayFlags(latest?.raw_json);
     summaries.push({
       ...config,
       name: row?.name || config.label,
@@ -327,7 +332,9 @@ const loadMainQuoteSummaries = async (db: any, asOfDate: string | null = null) =
       latest_date: latest?.trade_date || "",
       latest_close: latest?.close ?? null,
       previous_close: previous?.close ?? null,
-      latest_change_percent: percentChange(latest?.close, previous?.close)
+      latest_change_percent: percentChange(latest?.close, previous?.close),
+      is_intraday: intraday.is_intraday,
+      intraday_quote_time: intraday.intraday_quote_time
     });
   }
 
@@ -953,6 +960,23 @@ const buildCurrentSignalPayload = (
   };
 };
 
+router.post("/precious-metal-market/refresh", async (_req, res) => {
+  try {
+    const result = await refreshPreciousMetalMarketManual();
+    res.json({
+      success: true,
+      message: result.message,
+      data: result
+    });
+  } catch (error) {
+    res.status(500).json({
+      success: false,
+      message: (error as Error).message || "贵金属大盘行情手动更新失败",
+      data: null
+    });
+  }
+});
+
 router.get("/precious-metal-market/overview", async (req, res) => {
   try {
     const db = await getDb();
@@ -1377,7 +1401,9 @@ router.get("/precious-metal-market/current-signal", async (req, res) => {
           realtime_interpretation: null,
           volatility_phase: null,
           state_steps: [],
-          metrics: null
+          metrics: null,
+          is_intraday: false,
+          intraday_quote_time: null
         }
       });
       return;
@@ -1446,22 +1472,39 @@ router.get("/precious-metal-market/current-signal", async (req, res) => {
         }
       }
     }
+    const latestPoint = [...points].reverse().find(point => String(point.trade_date || "") === String(evaluation.date || ""))
+      || points[points.length - 1]
+      || null;
+    const latestRaw = latestPoint
+      ? await db.get(
+        `SELECT raw_json
+         FROM market_anchor_daily_prices
+         WHERE symbol = ? AND source = ? AND trade_date = ?
+         LIMIT 1`,
+        [symbolConfig.symbol, symbolConfig.source, latestPoint.trade_date]
+      )
+      : null;
+    const intraday = readIntradayFlags(latestRaw?.raw_json);
     res.json({
       success: true,
-      data: buildCurrentSignalPayload(
-        symbolConfig,
-        evaluation,
-        ruleRows,
-        ruleGroup,
-        recentEvaluations,
-        points,
-        goldContext,
-        permissionHistory,
-        {
-          isHistoricalReplay: Boolean(requestedAsOfDate),
-          requestedAsOfDate
-        }
-      )
+      data: {
+        ...buildCurrentSignalPayload(
+          symbolConfig,
+          evaluation,
+          ruleRows,
+          ruleGroup,
+          recentEvaluations,
+          points,
+          goldContext,
+          permissionHistory,
+          {
+            isHistoricalReplay: Boolean(requestedAsOfDate),
+            requestedAsOfDate
+          }
+        ),
+        is_intraday: intraday.is_intraday,
+        intraday_quote_time: intraday.intraday_quote_time
+      }
     });
   } catch (error) {
     res.status(200).json({

@@ -23,6 +23,8 @@ export type RongtongjinQuoteItem = {
   open?: string;
   preclose?: string;
   stime?: string;
+  newprice?: string;
+  cur?: string;
 };
 
 export type RongtongjinQuotePayload = {

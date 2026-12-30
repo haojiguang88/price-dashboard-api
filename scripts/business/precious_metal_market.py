@@ -143,8 +143,23 @@ def connect(path):
     return conn
 
 
+def parse_raw_json(value):
+    if isinstance(value, dict):
+        return value
+    try:
+        parsed = json.loads(value or "{}")
+        return parsed if isinstance(parsed, dict) else {}
+    except (TypeError, ValueError, json.JSONDecodeError):
+        return {}
+
+
 def row_changed(existing, item):
     if not existing:
+        return True
+    existing_raw = parse_raw_json(existing["raw_json"] if "raw_json" in existing.keys() else None)
+    incoming_raw = parse_raw_json(item.get("raw_json"))
+    # 盘中临时行即使价格碰巧相同，也必须被正式日线覆盖并清掉 intraday 标记。
+    if existing_raw.get("intraday") is True and incoming_raw.get("intraday") is not True:
         return True
     fields = ["open", "high", "low", "close", "volume", "amount"]
     for field in fields:
@@ -347,18 +362,28 @@ def import_history_from_trading(source_db, symbols):
         source.close()
 
 
-def fetch_twelvedata_gold():
+def resolve_lookback_days(value):
+    if value is None:
+        return None
+    days = int(value)
+    if days <= 0:
+        raise RuntimeError("--lookback-days 必须是正整数")
+    return days
+
+
+def fetch_twelvedata_gold(lookback_days=None):
     load_local_env()
     api_key = os.getenv("TWELVE_DATA_API_KEY")
     if not api_key:
         raise RuntimeError("TWELVE_DATA_API_KEY 未配置，无法拉取黄金 XAU/USD")
+    outputsize = 5000 if lookback_days is None else min(5000, max(lookback_days + 10, 30))
     response = requests.get(
         "https://api.twelvedata.com/time_series",
         params={
             "symbol": "XAU/USD",
             "interval": "1day",
             "apikey": api_key,
-            "outputsize": 5000,
+            "outputsize": outputsize,
             "format": "JSON",
         },
         timeout=30,
@@ -371,7 +396,7 @@ def fetch_twelvedata_gold():
     return sorted([item for item in items if item], key=lambda item: item["trade_date"])
 
 
-def fetch_tushare_silver():
+def fetch_tushare_silver(lookback_days=None):
     load_local_env()
     token = os.getenv("TUSHARE_TOKEN")
     if not token:
@@ -381,9 +406,10 @@ def fetch_tushare_silver():
     except ImportError as error:
         raise RuntimeError(f"Tushare模块未安装：{error}") from error
     pro = ts.pro_api(token)
+    start_date = "20061030" if lookback_days is None else (datetime.now() - timedelta(days=lookback_days + 15)).strftime("%Y%m%d")
     df = pro.sge_daily(
         ts_code="Ag(T+D)",
-        start_date="20061030",
+        start_date=start_date,
         end_date=datetime.now().strftime("%Y%m%d"),
     )
     if df is None or df.empty:
@@ -397,7 +423,7 @@ def fetch_tushare_silver():
     return sorted([item for item in items if item], key=lambda item: item["trade_date"])
 
 
-def fetch_tushare_fx():
+def fetch_tushare_fx(lookback_days=None):
     load_local_env()
     token = os.getenv("TUSHARE_TOKEN")
     if not token:
@@ -407,7 +433,8 @@ def fetch_tushare_fx():
     except ImportError as error:
         raise RuntimeError(f"Tushare模块未安装：{error}") from error
     pro = ts.pro_api(token)
-    start_date = (datetime.now() - timedelta(days=420)).strftime("%Y%m%d")
+    lookback = 420 if lookback_days is None else lookback_days + 15
+    start_date = (datetime.now() - timedelta(days=lookback)).strftime("%Y%m%d")
     df = pro.fx_daily(
         ts_code="USDCNH.FXCM",
         start_date=start_date,
@@ -419,25 +446,25 @@ def fetch_tushare_fx():
     return sorted([item for item in items if item], key=lambda item: item["trade_date"])
 
 
-def fetch_updates(symbols):
+def fetch_updates(symbols, lookback_days=None):
     items = []
     errors = []
     failed_symbols = []
     if "XAUUSD" in symbols:
         try:
-            items.extend(fetch_twelvedata_gold())
+            items.extend(fetch_twelvedata_gold(lookback_days))
         except Exception as error:
             errors.append(f"XAUUSD: {error}")
             failed_symbols.append("XAUUSD")
     if "SGE_AGTD" in symbols:
         try:
-            items.extend(fetch_tushare_silver())
+            items.extend(fetch_tushare_silver(lookback_days))
         except Exception as error:
             errors.append(f"SGE_AGTD: {error}")
             failed_symbols.append("SGE_AGTD")
     if "USDCNH" in symbols:
         try:
-            items.extend(fetch_tushare_fx())
+            items.extend(fetch_tushare_fx(lookback_days))
         except Exception as error:
             errors.append(f"USDCNH: {error}")
             failed_symbols.append("USDCNH")
@@ -454,9 +481,11 @@ def main():
     parser.add_argument("--trading-db", help="Trading database path for import-history mode")
     parser.add_argument("--symbols", default=",".join(DEFAULT_SYMBOLS))
     parser.add_argument("--dry-run", action="store_true")
+    parser.add_argument("--lookback-days", type=int, default=None, help="Optional incremental lookback window in days")
     args = parser.parse_args()
 
     symbols = parse_symbols(args.symbols)
+    lookback_days = resolve_lookback_days(args.lookback_days)
     conn = connect(args.db)
     try:
         if args.mode == "import-history":
@@ -464,7 +493,7 @@ def main():
             source_errors = []
             failed_symbols = []
         else:
-            items, source_errors, failed_symbols = fetch_updates(symbols)
+            items, source_errors, failed_symbols = fetch_updates(symbols, lookback_days)
 
         result = upsert_items(conn, items, dry_run=args.dry_run)
         partial = f"；部分来源失败：{'；'.join(source_errors)}" if source_errors else ""
