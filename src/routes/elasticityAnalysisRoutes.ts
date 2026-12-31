@@ -15,6 +15,14 @@ import {
   savePopmartSupplyState,
   type PopmartSwingAssessment
 } from '../services/popmartSwingService';
+import { YOUPIN_CS2_CATEGORY_NAME } from '../constants/youpinCs2Catalog';
+import {
+  buildCs2SupplyInfoForTarget,
+  isCs2SupplyStatus,
+  loadCs2SupplyMap,
+  resolveCs2Supply,
+  saveCs2SupplyState
+} from '../services/cs2SupplyService';
 
 const router = express.Router();
 
@@ -1816,6 +1824,24 @@ router.get('/', async (req, res) => {
     // 龙钞看币商成本，白酒/手机/游戏机看差价
     await applyCategoryPlaybooks(db, results, analysisEndDate);
 
+    if (results.some(item => item.category_name === YOUPIN_CS2_CATEGORY_NAME)) {
+      const supplyMap = await loadCs2SupplyMap(db);
+      results.forEach(item => {
+        if (item.category_name !== YOUPIN_CS2_CATEGORY_NAME) return;
+        const resolved = resolveCs2Supply(supplyMap, item.object_name, item.variant_name);
+        const cs2Supply = buildCs2SupplyInfoForTarget(
+          item.object_name,
+          item.variant_name,
+          resolved,
+          Number(item.position_rate)
+        );
+        if (!cs2Supply) return;
+        item.cs2_supply = cs2Supply;
+        const supplyHint = `【${cs2Supply.label}】${cs2Supply.pit_hint}`;
+        item.strategy_hint = item.strategy_hint ? `${item.strategy_hint} ${supplyHint}` : supplyHint;
+      });
+    }
+
     // 计算同组排名
     const objectGroups: Record<string, any[]> = {};
     results.forEach(item => {
@@ -1925,6 +1951,58 @@ router.put('/popmart-supply-state', async (req, res) => {
     });
   } catch (error) {
     console.error('popmart-supply-state error:', error);
+    res.status(500).json({ status: 'error', message: error instanceof Error ? error.message : '保存供给状态失败' });
+  }
+});
+
+// 标注 CS2 供给状态；status 为空时恢复目录默认
+router.put('/cs2-supply-state', async (req, res) => {
+  try {
+    const objectName = String(req.body?.object_name ?? '').trim();
+    const variantName = String(req.body?.variant_name ?? '').trim();
+    const rawStatus = String(req.body?.status ?? '').trim();
+    const note = req.body?.note === undefined ? undefined : String(req.body.note).trim().slice(0, 500);
+    const positionRate = Number(req.body?.position_rate);
+    if (!objectName) {
+      return res.status(400).json({ status: 'error', message: '对象名称不能为空' });
+    }
+    if (rawStatus && !isCs2SupplyStatus(rawStatus)) {
+      return res.status(400).json({ status: 'error', message: '供给状态不合法' });
+    }
+    const db = await getDb();
+    const target = await db.get(
+      `SELECT o.id FROM objects o
+         JOIN categories c ON c.id = o.category_id
+        WHERE c.name = ? AND o.name = ?
+          AND (? = '' OR EXISTS (SELECT 1 FROM variants v WHERE v.object_id = o.id AND v.name = ?))`,
+      [YOUPIN_CS2_CATEGORY_NAME, objectName, variantName, variantName]
+    );
+    if (!target) {
+      return res.status(404).json({ status: 'error', message: 'CS2饰品下没有这个对象或变体' });
+    }
+    const confirmedAt = new Date(Date.now() + 8 * 60 * 60 * 1000).toISOString().slice(0, 10);
+    const status = isCs2SupplyStatus(rawStatus) ? rawStatus : null;
+    await saveCs2SupplyState(db, {
+      object_name: objectName,
+      variant_name: variantName,
+      status,
+      note,
+      confirmed_at: confirmedAt
+    });
+    const supplyMap = await loadCs2SupplyMap(db);
+    const resolved = resolveCs2Supply(supplyMap, objectName, variantName);
+    const cs2Supply = buildCs2SupplyInfoForTarget(
+      objectName,
+      variantName,
+      resolved,
+      Number.isFinite(positionRate) ? positionRate : 50
+    );
+    res.json({
+      status: 'success',
+      data: cs2Supply
+    });
+  } catch (error) {
+    console.error('cs2-supply-state error:', error);
     res.status(500).json({ status: 'error', message: error instanceof Error ? error.message : '保存供给状态失败' });
   }
 });
