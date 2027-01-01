@@ -23,6 +23,10 @@ import {
   resolveCs2Supply,
   saveCs2SupplyState
 } from '../services/cs2SupplyService';
+import {
+  applyCs2PitAssessment,
+  loadCs2PitAssessments
+} from '../services/cs2PitService';
 
 const router = express.Router();
 
@@ -1825,9 +1829,15 @@ router.get('/', async (req, res) => {
     await applyCategoryPlaybooks(db, results, analysisEndDate);
 
     if (results.some(item => item.category_name === YOUPIN_CS2_CATEGORY_NAME)) {
+      const assessments = await loadCs2PitAssessments(db, analysisEndDate);
       const supplyMap = await loadCs2SupplyMap(db);
       results.forEach(item => {
         if (item.category_name !== YOUPIN_CS2_CATEGORY_NAME) return;
+        const assessment = assessments.get(`${item.object_name}|${item.variant_name || ''}`);
+        if (assessment) {
+          applyCs2PitAssessment(item, assessment);
+          return;
+        }
         const resolved = resolveCs2Supply(supplyMap, item.object_name, item.variant_name);
         const cs2Supply = buildCs2SupplyInfoForTarget(
           item.object_name,
@@ -1874,7 +1884,7 @@ router.get('/', async (req, res) => {
       meta: {
         score_model_version: DUAL_SCORE_MODEL_VERSION,
         strength_judges: '周期内高位停留、冲高后回撤抵抗、高低点结构和稳定性；样本量只决定可信度，不参与加分。',
-        elasticity_judges: '先识别跌下来后又弹上去的完整波段，再按品类同时核对观察窗口上下限金额和比例；可做空间不足时弹性分封顶 39。零次不能算高弹性，一次最多中弹性。泡泡玛特单独按近 180 天先低后高的最大一波计算，卖出先扣 3%，并先看人工标注的供给状态；CS2饰品按 2% 综合卖出与提现费率扣减净波段空间，扣完仍要同时达到金额和比例门槛。',
+        elasticity_judges: '先识别跌下来后又弹上去的完整波段，再按品类同时核对观察窗口上下限金额和比例；可做空间不足时弹性分封顶 39。零次不能算高弹性，一次最多中弹性。泡泡玛特单独按近 180 天先低后高的最大一波计算，卖出先扣 3%，并先看人工标注的供给状态；CS2饰品按 2% 综合卖出与提现费率扣减净波段空间，扣完仍要同时达到金额和比例门槛。CS2 位置与等坑按近 365 天分位与年线 MA250 四态判定，并核对实时盘口价差。',
         position_affects_action: '低位用于拿货观察，中位等待，高位兑现或不追。',
         elasticity_scoring_window_days: elasticityScoringWindowDays,
         elasticity_scoring_start_date: elasticityScoringStartDate || null,
